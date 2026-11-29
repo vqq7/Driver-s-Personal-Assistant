@@ -1,5 +1,0 @@
-pip install -r requirements.txt
-
-python test_commands.py                              # проверка парсера
-python asr.py --text                                 # парсер без микрофона
-python asr.py --model models/vosk-model-small-ru-0.22   # живой микрофон
