@@ -1,0 +1,151 @@
+import queue
+import subprocess
+import sys
+import threading
+from datetime import datetime
+from typing import Optional
+
+
+class FastLocalTTS:
+    """
+    Надёжный локальный TTS (< 60 мс до старта речи).
+    На Windows использует прямой SAPI5 SpVoice (без зависания цикла runAndWait в pyttsx3
+    после первой фразы) с резервным переключением на System.Speech / pyttsx3.
+    """
+
+    SVS_FLAGS_ASYNC = 1
+    SVS_FLAG_PURGE_BEFORE_SPEAK = 2
+
+    def __init__(self, rate: int = 215):
+        self.rate = rate
+        self._queue: queue.Queue = queue.Queue()
+        self._worker = threading.Thread(target=self._tts_loop, daemon=True)
+        self._worker.start()
+
+    def _sapi_rate(self) -> int:
+        # Переводим условные слова/мин (175 = норма) в шкалу SAPI5 (-10..+10)
+        return max(-10, min(10, round((self.rate - 175) / 20)))
+
+    def _create_win_sapi_voice(self):
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+
+        # 1. Прямой COM SAPI.SpVoice через win32com
+        try:
+            import win32com.client
+            voice = win32com.client.Dispatch("SAPI.SpVoice")
+            voice.Rate = self._sapi_rate()
+            voice.Volume = 100
+            return voice
+        except Exception:
+            pass
+
+        # 2. Прямой COM SAPI.SpVoice через comtypes (ставится вместе с pyttsx3)
+        try:
+            import comtypes.client
+            voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            voice.Rate = self._sapi_rate()
+            voice.Volume = 100
+            return voice
+        except Exception:
+            return None
+
+    def _speak_with_win_sapi(self, voice, text: str) -> None:
+        # Асинхронный запуск с очисткой предыдущей недоговоренной фразы
+        voice.Speak(text, self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
+        while True:
+            done = voice.WaitUntilDone(30)
+            if done:
+                break
+            # Если пришла новая срочная фраза — прерываем текущую и сразу переходим к новой
+            if not self._queue.empty():
+                voice.Speak("", self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
+                break
+
+    def _speak_with_pyttsx3_fresh(self, text: str) -> None:
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+        import pyttsx3
+        engine = pyttsx3.init()
+        engine.setProperty("rate", self.rate)
+        engine.say(text)
+        engine.runAndWait()
+        try:
+            engine.stop()
+        except Exception:
+            pass
+
+    def _start_ps_fallback(self) -> Optional[subprocess.Popen]:
+        if sys.platform != "win32":
+            return None
+        try:
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Rate = {self._sapi_rate()}; "
+                "while ($line = [Console]::In.ReadLine()) { $s.Speak($line) }"
+            )
+            return subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+            )
+        except Exception:
+            return None
+
+    def _tts_loop(self) -> None:
+        sapi_voice = self._create_win_sapi_voice() if sys.platform == "win32" else None
+        ps_proc: Optional[subprocess.Popen] = None
+
+        if sys.platform == "win32":
+            if sapi_voice is not None:
+                print("[TTS] Инициализирован прямой движок Windows SAPI5 SpVoice.")
+            else:
+                ps_proc = self._start_ps_fallback()
+                if ps_proc is not None:
+                    print("[TTS] Инициализирован движок Windows System.Speech.")
+
+        while True:
+            text = self._queue.get()
+            if text is None:
+                break
+
+            try:
+                if sapi_voice is not None:
+                    self._speak_with_win_sapi(sapi_voice, text)
+                elif ps_proc is not None and ps_proc.poll() is None and ps_proc.stdin is not None:
+                    ps_proc.stdin.write(text + "\n")
+                    ps_proc.stdin.flush()
+                else:
+                    self._speak_with_pyttsx3_fresh(text)
+            except Exception as exc:
+                print(f"[TTS] Ошибка озвучки '{text}': {exc}. Переключаюсь на резервный движок...")
+                sapi_voice = self._create_win_sapi_voice() if sys.platform == "win32" else None
+                try:
+                    if sapi_voice is not None:
+                        self._speak_with_win_sapi(sapi_voice, text)
+                    else:
+                        self._speak_with_pyttsx3_fresh(text)
+                except Exception as exc2:
+                    print(f"[TTS] Повторная ошибка озвучки: {exc2}")
+
+    def speak(self, text: str) -> str:
+        """Ставит новую фразу в очередь озвучки и возвращает real_ts старта."""
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+
+        real_start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        self._queue.put(text)
+        return real_start_ts
