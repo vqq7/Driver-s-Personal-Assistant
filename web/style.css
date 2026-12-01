@@ -1,0 +1,261 @@
+:root {
+  /* Цветовая палитра (Ночная тема Drivee по умолчанию) */
+  --bg-page: #121212;
+  --bg-card: #1a1a1a;
+  --bg-surface: #141414;
+  --bg-item: #202020;
+  --bg-item-active: #272d1c;
+  --border-color: #2e2e2e;
+  --text-main: #ffffff;
+  --text-muted: #aaaaaa;
+  --text-dim: #777777;
+  --accent: #b4f82b;
+  --accent-glow: rgba(180, 248, 43, 0.45);
+  --accent-soft: rgba(180, 248, 43, 0.14);
+
+  /* Гибкие размеры и отступы */
+  --shell-width: clamp(320px, 92vw, 480px);
+  --radius-lg: 28px;
+  --radius-md: 16px;
+  --radius-sm: 12px;
+  --ball-size: clamp(64px, 16vw, 88px);
+}
+
+/* Светлая (дневная) тема — включается добавлением class="light" на <body> */
+body.light {
+  --bg-page: #f0f2f5;
+  --bg-card: #ffffff;
+  --bg-surface: #f7f8fa;
+  --bg-item: #eef1f4;
+  --bg-item-active: #e9f9c8;
+  --border-color: #dce0e5;
+  --text-main: #141414;
+  --text-muted: #555555;
+  --text-dim: #888888;
+  --accent: #6ab000;
+  --accent-glow: rgba(106, 176, 0, 0.35);
+  --accent-soft: rgba(106, 176, 0, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  background: var(--bg-page);
+  color: var(--text-main);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  margin: 0;
+  padding: 12px;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+.app-shell {
+  width: var(--shell-width);
+  max-height: 94vh;
+  background: var(--bg-card);
+  border-radius: var(--radius-lg);
+  padding: clamp(14px, 3vw, 22px);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.logo {
+  font-size: clamp(18px, 4vw, 22px);
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.logo span {
+  color: var(--text-main);
+  font-weight: 400;
+}
+
+.stats {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.earnings {
+  background: var(--bg-item);
+  color: var(--accent);
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-weight: 700;
+}
+
+.ai-section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ai-decor0 {
+  width: var(--ball-size);
+  height: var(--ball-size);
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 30%, #d4ff70, var(--accent));
+  box-shadow: 0 0 24px var(--accent-glow);
+  transition: transform 0.06s ease-out;
+}
+
+.ai-caption {
+  font-size: 13px;
+  color: var(--accent);
+  text-align: center;
+  min-height: 18px;
+}
+
+.filters-bar {
+  background: var(--bg-item);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.smart-notif {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.orders-box {
+  flex: 1;
+  min-height: 140px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orders-box h2 {
+  margin: 0 0 4px 0;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+}
+
+.order-item {
+  background: var(--bg-item);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  border-left: 3px solid var(--text-dim);
+}
+
+.order-item.profitable {
+  border-left-color: var(--accent);
+}
+
+.order-item.active {
+  background: var(--bg-item-active);
+  border: 1px solid var(--accent);
+  border-left-width: 4px;
+}
+
+.order-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.order-price {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.order-price small,
+.order-score {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.order-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.order-reason {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+.quick-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.quick-actions button {
+  flex: 1;
+  background: var(--bg-item);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.quick-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chat-box {
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  max-height: 110px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.chat-msg.driver {
+  color: var(--text-main);
+}
+
+.chat-msg.assistant {
+  color: var(--accent);
+}
+
+.empty {
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+  padding: 16px 0;
+}

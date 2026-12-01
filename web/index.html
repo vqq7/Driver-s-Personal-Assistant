@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drivee AI — Помощник водителя</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app-shell">
+  <!-- Верхняя панель: логотип, время смены и заработок -->
+  <div class="topbar">
+    <div class="logo">drivee <span>AI</span></div>
+    <div class="stats">
+      <span id="simTime">--:--</span>
+      <span class="earnings" id="earnings">0 ₽</span>
+      <button class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
+    </div>
+  </div>
+
+  <!-- Твой голосовой индикатор + статус -->
+  <div class="ai-section">
+    <div class="ai-decor0" id="voiceBall"></div>
+    <div class="ai-caption" id="lastSpeech">Слушаю команды водителя...</div>
+  </div>
+
+  <!-- Активные голосовые фильтры -->
+  <div class="filters-bar" id="filtersBar">Фильтры: по умолчанию</div>
+
+  <!-- Смарт-уведомления (если есть) -->
+  <div id="notifsBox"></div>
+
+  <!-- Живая лента заказов -->
+  <div class="orders-box" id="ordersBox">
+    <h2>ЛЕНТА ЗАКАЗОВ</h2>
+    <div class="empty">Ожидание заказов...</div>
+  </div>
+
+  <!-- Быстрые кнопки-команды для страховки на демо -->
+  <div class="quick-actions">
+    <button onclick="sendCmd('прими')">✓ Принять</button>
+    <button onclick="sendCmd('дальше')">✕ Пропустить</button>
+    <button onclick="sendCmd('рекомендованную')">₽ Ставка</button>
+  </div>
+
+  <!-- Мини-чат диалога -->
+  <div class="chat-box" id="chatBox"></div>
+</div>
+
+<script>
+  const ball = document.getElementById('voiceBall');
+  let lastStateHash = '';
+
+  const themeBtn = document.getElementById('themeBtn');
+
+  function applyTheme(theme) {
+    const isLight = theme === 'light';
+    document.body.classList.toggle('light', isLight);
+    themeBtn.textContent = isLight ? '🌙' : '☀️';
+  }
+
+  function toggleTheme() {
+    const next = document.body.classList.contains('light') ? 'dark' : 'light';
+    localStorage.setItem('drivee_theme', next);
+    applyTheme(next);
+  }
+
+  // Восстанавливаем сохранённую тему при открытии страницы
+  applyTheme(localStorage.getItem('drivee_theme') || 'dark');
+
+
+  async function sendCmd(text) {
+    await fetch('/api/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+  }
+
+  async function pollState() {
+    try {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+
+      // 1. Плавная пульсация твоего шарика от голоса
+      ball.style.transform = `scale(${1 + (data.volume || 0)})`;
+
+      // Чтобы не перерисовывать DOM лишний раз, проверяем изменения
+      const stateHash = JSON.stringify({
+        ts: data.sim_ts,
+        active: data.active_order_id,
+        cards: data.feed_cards,
+        notifs: data.smart_notifs,
+        log: data.event_log,
+        st: data.state
+      });
+      if (stateHash === lastStateHash) return;
+      lastStateHash = stateHash;
+
+      // 2. Шапка и фильтры
+      document.getElementById('simTime').textContent = data.sim_ts || '--:--';
+      document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
+
+      const f = [];
+      if (data.state.min_price) f.push(`от ${data.state.min_price} ₽`);
+      if (data.state.max_pickup_km) f.push(`подача ≤ ${data.state.max_pickup_km} км`);
+      if (data.state.excluded_zones.length) f.push(`исключены зоны: ${data.state.excluded_zones.join(', ')}`);
+      if (data.state.exclude_outside_city) f.push('без пригорода');
+      if (data.state.quiet) f.push('тихий режим');
+      document.getElementById('filtersBar').textContent = f.length ? `Фильтры: ${f.join(' • ')}` : 'Фильтры: не заданы';
+
+      // 3. Смарт-уведомления
+      const notifsBox = document.getElementById('notifsBox');
+      notifsBox.innerHTML = (data.smart_notifs || []).map(n => `
+        <div class="smart-notif">
+          ⚡ Смарт-заказ #${n.order_id}: <b>${n.price} ₽</b> (подача ${n.pickup_km} км, поездка ${n.trip_km} км)
+        </div>
+      `).join('');
+
+      // 4. Лента заказов
+      const ordersBox = document.getElementById('ordersBox');
+      if (!data.feed_cards || data.feed_cards.length === 0) {
+        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2><div class="empty">Нет активных заказов в ленте</div>';
+      } else {
+        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2>' + data.feed_cards.map(c => {
+          const isActive = c.order_id === data.active_order_id;
+          const cls = `order-item ${isActive ? 'active' : ''} ${c.profitable ? 'profitable' : 'unprofitable'}`;
+          return `
+            <div class="${cls}">
+              <div class="order-top">
+                <span class="order-price">${c.price} ₽ ${c.recommended_bid && c.recommended_bid !== c.price ? `<small>(рек. ${c.recommended_bid} ₽)</small>` : ''}</span>
+                <span class="order-score">${c.score_hourly} ₽/ч</span>
+              </div>
+              <div class="order-meta">Подача: ${c.pickup_km} км • Поездка: ${c.trip_km} км • Зоны: ${c.from_zone} → ${c.to_zone}</div>
+              <div class="order-reason">${isActive ? '🎙 Активен для голоса • ' : ''}${c.reason}</div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // 5. Лог диалога
+      const chatBox = document.getElementById('chatBox');
+      const logs = (data.event_log || []).slice(-6).reverse();
+      if (logs.length > 0) {
+        document.getElementById('lastSpeech').textContent = logs[0].text;
+      }
+      chatBox.innerHTML = logs.map(m => `
+        <div class="chat-msg ${m.speaker}">
+          <b>${m.speaker === 'driver' ? 'Водитель' : 'Drivee AI'}:</b> ${m.text}
+        </div>
+      `).join('');
+
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  setInterval(pollState, 50);
+  pollState();
+</script>
+
+</body>
+</html>
