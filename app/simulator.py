@@ -15,9 +15,7 @@ from stt.listener import ContinuousVoiceAssistant
 
 
 class DriveeAssistantApp:
-    # Время жизни смарт-уведомления на экране водителя (сек), чтобы не озвучить истёкшее (-2 балла)
     SMART_NOTIF_TTL_SEC = 15.0
-    # Максимальная пауза между событиями при проигрывании (защита от 30+ мин разрывов между сменами)
     MAX_EVENT_GAP_SEC = 30.0
 
     def __init__(
@@ -101,10 +99,10 @@ class DriveeAssistantApp:
         if len(self.notif_df) > 0:
             candidates.append(self.notif_df["sent_ts"].min())
         return min(candidates) if candidates else pd.Timestamp.now()
-
     def _on_voice_command(self, cmd: DriverCommand) -> None:
         with self._lock:
             self.cmd_handler.handle(cmd)
+        self.logger.export_state_json(self.get_ui_state())
 
     def execute_text_command(self, text: str) -> None:
         cmd = self.stt.process_text_command(text)
@@ -156,7 +154,17 @@ class DriveeAssistantApp:
     def _speak_info_hint(self, text: str, desc: str = "") -> None:
         sim_ts = self.ctx.sim_ts_str()
         real_ts = self.tts.speak(text)
-        self.logger.log_assistant(sim_ts, text, real_ts, action="info")
+        st = self.engine.state
+        self.logger.log_assistant(
+            sim_ts=sim_ts,
+            text=text,
+            real_start_ts=real_ts,
+            action="info",
+            intent="INFO_HINT",
+            earnings=st.earnings,
+            rides_count=st.rides_count,
+            filters_str=self.cmd_handler.get_filters_summary(),
+        )
         self.ctx.event_log.append({
             "ts": sim_ts,
             "speaker": "assistant",
@@ -168,7 +176,6 @@ class DriveeAssistantApp:
         print(f"💡 [Подсказка -> info] '{text}' ({desc})")
 
     def _check_proactive_hints(self, event_ts: pd.Timestamp) -> None:
-        """Проверяет усталость и длительный простой между заказами (Раздел 3 PDF)."""
         if self.engine.state.quiet:
             return
 
@@ -235,7 +242,6 @@ class DriveeAssistantApp:
             self._record_hidden_order(oid, order, pickup_m, decision.reason, source)
 
         return card_info, decision
-
     def _announce_best_decision(
         self,
         decision: OrderDecision,
@@ -243,10 +249,6 @@ class DriveeAssistantApp:
         prefix_icon: str,
         label: str,
     ) -> None:
-        """
-        Озвучивает и делает активным только самый выгодный заказ.
-        Если на экране уже есть активный заказ с более высокой доходностью — не перебивает его худшим.
-        """
         if not decision.should_speak:
             return
 
@@ -272,6 +274,7 @@ class DriveeAssistantApp:
         print(f"[{sim_ts}] {prefix_icon} {label} #{oid}: {decision.speech_text} ({decision.score_hourly:.0f} ₽/ч)")
 
         real_ts = self.tts.speak(decision.speech_text)
+        st = self.engine.state
         self.logger.log_assistant(
             sim_ts=sim_ts,
             text=decision.speech_text,
@@ -279,6 +282,11 @@ class DriveeAssistantApp:
             action=decision.action,
             order_id=oid,
             bid=decision.recommended_bid,
+            intent="RECOMMEND",
+            hourly_rate=decision.score_hourly,
+            earnings=st.earnings,
+            rides_count=st.rides_count,
+            filters_str=self.cmd_handler.get_filters_summary(),
         )
         self.ctx.event_log.append({
             "ts": sim_ts,
@@ -327,7 +335,6 @@ class DriveeAssistantApp:
                     if pd.notna(payload.get("driver_zone")):
                         self.engine.state.current_zone = str(int(float(payload["driver_zone"])))
 
-                    # Очищаем просроченные смарт-уведомления (> 15 сек)
                     expired_notifs = [
                         nid for nid, info in self.ctx.active_smart_notifs.items()
                         if (event_ts - info["_sent_ts"]).total_seconds() > self.SMART_NOTIF_TTL_SEC
@@ -373,11 +380,9 @@ class DriveeAssistantApp:
                                 if decision.should_speak:
                                     speak_candidates.append(decision)
 
-                        # Сортируем карточки в UI от самой выгодной к менее выгодной
                         new_cards.sort(key=lambda c: (bool(c["profitable"]), c["score_hourly"]), reverse=True)
                         self.ctx.feed_cards = new_cards
 
-                        # Из всех новых выгодных заказов снимка выбираем ОДИН самый выгодный (max score_hourly)
                         if speak_candidates:
                             best_decision = max(speak_candidates, key=lambda d: d.score_hourly)
                             self._announce_best_decision(best_decision, event_ts, "📢", "Лента")
@@ -395,12 +400,15 @@ class DriveeAssistantApp:
 
                     self._check_proactive_hints(event_ts)
 
+                self.logger.export_state_json(self.get_ui_state())
+
             if not self._restart_event.is_set():
                 with self._lock:
                     self.ctx.shift_finished = True
                     st = self.engine.state
                     summary = f"Смена окончена: {st.rides_count} поездок, заработано {st.earnings} рублей"
                     self._speak_info_hint(summary, desc="Итог смены")
+                self.logger.export_state_json(self.get_ui_state())
                 print(f"\n[Симулятор] {summary}. Все события записаны в {self.log_path}.")
                 break
 
