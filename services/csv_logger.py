@@ -4,13 +4,17 @@ from typing import Optional
 
 
 class ShiftCsvLogger:
-    """Потокобезопасная запись событий смены в log.csv в UTF-8-SIG (без кракозябр в Windows/Excel)."""
+    """
+    Потокобезопасная запись событий смены в log.csv строго по 7 колонкам кейса:
+    ts, speaker, order_id, action, bid, text, real_ts.
+    """
 
-    def __init__(self, log_path: str = "log.csv"):
+    def __init__(self, log_path: str = "log.csv", excel_bom: bool = True):
         self.log_path = log_path
         self._lock = threading.Lock()
+        header_encoding = "utf-8-sig" if excel_bom else "utf-8"
 
-        with open(self.log_path, "w", newline="", encoding="utf-8-sig") as f:
+        with open(self.log_path, "w", newline="", encoding=header_encoding) as f:
             writer = csv.writer(f)
             writer.writerow(["ts", "speaker", "order_id", "action", "bid", "text", "real_ts"])
 
@@ -22,7 +26,7 @@ class ShiftCsvLogger:
         order_id: Optional[int] = None,
         bid: Optional[int] = None,
     ) -> None:
-        with self._lock, open(self.log_path, "a", newline="", encoding="utf-8-sig") as f:
+        with self._lock, open(self.log_path, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow([
                 sim_ts,
@@ -43,7 +47,7 @@ class ShiftCsvLogger:
         order_id: Optional[int] = None,
         bid: Optional[int] = None,
     ) -> None:
-        with self._lock, open(self.log_path, "a", newline="", encoding="utf-8-sig") as f:
+        with self._lock, open(self.log_path, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow([
                 sim_ts,

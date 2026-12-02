@@ -46,23 +46,35 @@ class RussianNumberNormalizer:
         "миллион": 1_000_000, "миллиона": 1_000_000, "миллионов": 1_000_000, "лям": 1_000_000,
     }
 
+    @staticmethod
+    def _format_num(value: float) -> str:
+        if float(value).is_integer():
+            return str(int(round(value)))
+        return str(round(value, 3)).rstrip("0").rstrip(".")
+
     @classmethod
     def normalize(cls, text: str) -> str:
         text = text.lower().strip()
         text = re.sub(r"\bполкилометр\w*\b", "0.5 км", text)
+        text = re.sub(r"\bполтысяч\w*\b", "500", text)
+        text = re.sub(r"\bполтор[аы]\s+(?:тысяч\w*|тыщ\w*)\b", "1500", text)
         text = re.sub(r"\bполтор[аы]\b", "1.5", text)
 
-        tokens = re.findall(r"\d+\.\d+|\w+|[^\w\s]", text, re.UNICODE)
+        tokens = re.findall(r"\d+\.\d+|\d+|\w+|[^\w\s]", text, re.UNICODE)
         result = []
-        total_val = 0
-        current_chunk = 0
+        total_val = 0.0
+        current_chunk = 0.0
         has_number = False
 
         for token in tokens:
             if token in cls.MULTIPLIERS:
                 mult = cls.MULTIPLIERS[token]
-                total_val += (current_chunk if current_chunk > 0 else 1) * mult
-                current_chunk = 0
+                if not has_number and result and re.fullmatch(r"\d+(?:\.\d+)?", result[-1]):
+                    prev_num = float(result.pop())
+                    total_val += prev_num * mult
+                else:
+                    total_val += (current_chunk if current_chunk > 0 else 1.0) * mult
+                current_chunk = 0.0
                 has_number = True
             elif token in cls.HUNDREDS:
                 current_chunk += cls.HUNDREDS[token]
@@ -75,14 +87,14 @@ class RussianNumberNormalizer:
                 has_number = True
             else:
                 if has_number:
-                    result.append(str(total_val + current_chunk))
-                    total_val = 0
-                    current_chunk = 0
+                    result.append(cls._format_num(total_val + current_chunk))
+                    total_val = 0.0
+                    current_chunk = 0.0
                     has_number = False
                 result.append(token)
 
         if has_number:
-            result.append(str(total_val + current_chunk))
+            result.append(cls._format_num(total_val + current_chunk))
 
         normalized = " ".join(result)
         normalized = re.sub(
