@@ -8,17 +8,18 @@ from typing import Optional
 
 class FastLocalTTS:
     """
-    Надёжный локальный TTS (< 60 мс до старта речи).
-    На Windows использует прямой SAPI5 SpVoice (без зависания цикла runAndWait в pyttsx3
-    после первой фразы) с резервным переключением на System.Speech / pyttsx3.
+    Локальный синтез речи (< 60 мс до старта речи).
+    На Windows использует SAPI5 SpVoice с резервным переключением на System.Speech / pyttsx3.
     """
 
     SVS_FLAGS_ASYNC = 1
     SVS_FLAG_PURGE_BEFORE_SPEAK = 2
+    _STOP_SENTINEL = object()
 
     def __init__(self, rate: int = 215):
         self.rate = rate
         self._queue: queue.Queue = queue.Queue()
+        self._cancel_event = threading.Event()
         self._worker = threading.Thread(target=self._tts_loop, daemon=True)
         self._worker.start()
 
@@ -43,7 +44,7 @@ class FastLocalTTS:
         except Exception:
             pass
 
-        # 2. Прямой COM SAPI.SpVoice через comtypes (ставится вместе с pyttsx3)
+        # 2. Прямой COM SAPI.SpVoice через comtypes
         try:
             import comtypes.client
             voice = comtypes.client.CreateObject("SAPI.SpVoice")
@@ -60,8 +61,8 @@ class FastLocalTTS:
             done = voice.WaitUntilDone(30)
             if done:
                 break
-            # Если пришла новая срочная фраза — прерываем текущую и сразу переходим к новой
-            if not self._queue.empty():
+            # Если пришёл стоп (тихий режим) или новая срочная фраза — немедленно прерываем текущую
+            if self._cancel_event.is_set() or not self._queue.empty():
                 voice.Speak("", self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
                 break
 
@@ -118,12 +119,23 @@ class FastLocalTTS:
             text = self._queue.get()
             if text is None:
                 break
+            if text is self._STOP_SENTINEL:
+                self._cancel_event.clear()
+                if sapi_voice is not None:
+                    try:
+                        sapi_voice.Speak("", self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
+                    except Exception:
+                        pass
+                continue
+            if self._cancel_event.is_set():
+                continue
 
             try:
                 if sapi_voice is not None:
                     self._speak_with_win_sapi(sapi_voice, text)
                 elif ps_proc is not None and ps_proc.poll() is None and ps_proc.stdin is not None:
-                    ps_proc.stdin.write(text + "\n")
+                    safe_line = " ".join(str(text).splitlines()).strip()
+                    ps_proc.stdin.write(safe_line + "\n")
                     ps_proc.stdin.flush()
                 else:
                     self._speak_with_pyttsx3_fresh(text)
@@ -138,14 +150,29 @@ class FastLocalTTS:
                 except Exception as exc2:
                     print(f"[TTS] Повторная ошибка озвучки: {exc2}")
 
-    def speak(self, text: str) -> str:
-        """Ставит новую фразу в очередь озвучки и возвращает real_ts старта."""
+    def stop(self) -> None:
+        """Немедленно прерывает текущую речь и очищает очередь озвучки (для тихого режима)."""
+        self._cancel_event.set()
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        self._queue.put(self._STOP_SENTINEL)
+
+    def speak(self, text: str, allow_audio: bool = True) -> str:
+        """Ставит новую фразу в очередь озвучки и возвращает real_ts старта.
+        При allow_audio=False звук не воспроизводится (тихий режим), возвращается только real_ts."""
+        clean = " ".join(str(text or "").split())
+        real_start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        if not clean or not allow_audio:
+            return real_start_ts
+        self._cancel_event.clear()
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
 
-        real_start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        self._queue.put(text)
+        self._queue.put(clean)
         return real_start_ts

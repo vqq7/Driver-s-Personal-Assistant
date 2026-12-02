@@ -20,7 +20,7 @@ class ValidationRules:
 @dataclass
 class DriverCommand:
     intent: str                           # Код команды: ACCEPT, BID, SKIP и т.д.
-    value: Optional[Any]                  # Параметр команды: 200, 3.0, "область" и т.д.
+    value: Optional[Any]                  # Параметр команды: 200, 3.0, 15 и т.д.
     confidence: float                     # Процент схожести с эталонной командой (0.0 - 100.0)
     matched_template: str                 # С каким эталоном совпала фраза
     raw_text: str                         # Исходный текст от GigaAM
@@ -37,8 +37,7 @@ class DriverState:
     min_price: int = 0
     max_pickup_km: float = 30.0
     excluded_zones: Set[str] = field(default_factory=set)
-    exclude_outside_city: bool = False      # Фильтр "в область не беру"
-    quiet: bool = False                     # Тихий режим ("пассажир в салоне")
+    quiet: bool = False                     # Тихий режим (на заказе / пассажир в салоне — без звука)
     earnings: int = 0
     rides_count: int = 0
     announced_orders: Set[int] = field(default_factory=set)  # Уже озвученные вслух (чтобы не повторяться)

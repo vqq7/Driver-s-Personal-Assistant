@@ -17,7 +17,7 @@ from stt.normalizer import RussianNumberNormalizer
 from stt.parser import FuzzyCommandParser
 from stt.templates import FILLER_PREFIXES, WAKE_CANDIDATES
 
-# --- Патч для GigaAM: передаем аудио из RAM напрямую, без ffmpeg и временных файлов ---
+# Загрузка аудио из RAM напрямую для GigaAM
 _orig_load_audio = gigaam.preprocess.load_audio
 
 
@@ -38,7 +38,7 @@ class ContinuousVoiceAssistant:
     def __init__(
         self,
         model_name: str = "v2_ctc",
-        use_wake_word: bool = True,
+        use_wake_word: bool = False,
         wake_window_s: float = 6.0,
         wake_similarity: float = 75.0,
         cmd_similarity: float = 75.0,
@@ -108,7 +108,7 @@ class ContinuousVoiceAssistant:
             remaining = " ".join(words[best_cut_idx:]).strip()
             return True, best_wake_score, remaining
 
-        return False, best_wake_score, " ".join(words)
+        return False, best_wake_score, " ".join(words[idx:]).strip()
 
     def _transcribe(self, audio: np.ndarray) -> Tuple[str, str, float]:
         t0 = time.perf_counter()
@@ -126,9 +126,9 @@ class ContinuousVoiceAssistant:
         norm_text = RussianNumberNormalizer.normalize(text)
         if not norm_text:
             return None
-        _, _, remaining = self._match_and_strip_wake_word(norm_text)
-        clean_text = remaining if remaining else norm_text
-        return FuzzyCommandParser.parse(
+        has_wake, _, remaining = self._match_and_strip_wake_word(norm_text)
+        clean_text = remaining if (has_wake and remaining) else (remaining or norm_text)
+        cmd = FuzzyCommandParser.parse(
             clean_text=clean_text,
             raw_text=text.strip(),
             driver_end_ts=end_ts_str,
@@ -136,6 +136,11 @@ class ContinuousVoiceAssistant:
             min_similarity=self.cmd_similarity,
             rules=self.rules,
         )
+        if cmd.intent == "WAKE_WORD_OFF":
+            self.set_wake_word_mode(False)
+        elif cmd.intent == "WAKE_WORD_ON":
+            self.set_wake_word_mode(True)
+        return cmd
 
     def _process_utterance(self, audio: np.ndarray, end_ts: datetime) -> Optional[DriverCommand]:
         raw_text, norm_text, latency_ms = self._transcribe(audio)
@@ -145,12 +150,10 @@ class ContinuousVoiceAssistant:
         print(f"🎙️ [Услышано] '{raw_text}' -> нормализовано: '{norm_text}' (STT: {latency_ms} мс)")
 
         driver_end_ts_str = end_ts.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        clean_text = norm_text
+        has_wake, wake_score, remaining_text = self._match_and_strip_wake_word(norm_text)
 
         if self.use_wake_word:
             now = time.time()
-            has_wake, wake_score, remaining_text = self._match_and_strip_wake_word(norm_text)
-
             if has_wake:
                 clean_text = remaining_text
                 if not clean_text:
@@ -162,12 +165,18 @@ class ContinuousVoiceAssistant:
                     return None
                 self.awake_until = 0.0
             elif now <= self.awake_until:
+                clean_text = remaining_text or norm_text
                 self.awake_until = 0.0
             else:
                 print(
                     f"⏭️ [Пропуск фразы] Нет слова 'Драйви' (схожесть {wake_score}% < {self.wake_similarity}%): '{raw_text}'"
                 )
                 return None
+        else:
+            # Удаляем обращение 'Драйви' в начале фразы, если оно произнесено
+            if has_wake and not remaining_text:
+                return None
+            clean_text = remaining_text or norm_text
 
         cmd = FuzzyCommandParser.parse(
             clean_text=clean_text,
@@ -189,17 +198,20 @@ class ContinuousVoiceAssistant:
         self,
         on_command: Callable[[DriverCommand], None],
         silence_threshold: float = 0.015,
-        silence_duration_s: float = 0.45,
+        silence_duration_s: float = 0.25,
         max_phrase_s: float = 6.0,
+        min_speech_s: float = 0.20,
     ) -> None:
         chunk_duration = 0.05
         chunk_samples = int(self.sample_rate * chunk_duration)
-        silence_chunks_limit = int(silence_duration_s / chunk_duration)
+        silence_chunks_limit = max(2, int(round(silence_duration_s / chunk_duration)))
+        min_speech_chunks = max(1, int(round(min_speech_s / chunk_duration)))
         max_chunks = int(max_phrase_s / chunk_duration)
 
         pre_roll = deque(maxlen=3)
         frames = []
         speech_started = False
+        speech_chunks = 0
         silent_chunks = 0
         last_speech_ts = datetime.now()
 
@@ -216,7 +228,9 @@ class ContinuousVoiceAssistant:
                     if rms > silence_threshold:
                         if not speech_started:
                             speech_started = True
+                            speech_chunks = 0
                             frames.extend(pre_roll)
+                        speech_chunks += 1
                         silent_chunks = 0
                         last_speech_ts = datetime.now()
                         frames.append(chunk_1d)
@@ -229,14 +243,20 @@ class ContinuousVoiceAssistant:
 
                     if speech_started and (silent_chunks >= silence_chunks_limit or len(frames) >= max_chunks):
                         audio = np.concatenate(frames)
+                        valid_speech = speech_chunks >= min_speech_chunks
                         frames.clear()
                         speech_started = False
+                        speech_chunks = 0
                         silent_chunks = 0
 
-                        cmd = self._process_utterance(audio, last_speech_ts)
-                        if cmd is not None:
-                            on_command(cmd)
+                        if valid_speech:
+                            cmd = self._process_utterance(audio, last_speech_ts)
+                            if cmd is not None:
+                                on_command(cmd)
 
         except KeyboardInterrupt:
             self.is_running = False
             print("\n[STT] Прослушивание остановлено.")
+        except Exception as exc:
+            self.is_running = False
+            print(f"\n[STT] Ошибка микрофона: {exc}. Работайте через веб-интерфейс или проверьте аудиоустройство.")
