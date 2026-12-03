@@ -17,68 +17,75 @@
     -   pywin32>=306; sys<sub>platform</sub> == "win32"
 -   pip
 -   Установка зависимостей
-    \`\`\`bash
+    
+    ```bash
 
 
 ## Установка
 
 1.  GNU/Linux
     1.  Установка Python 3.11
-        \`\`\`bash
-        curl -LsSf <https://astral.sh/uv/install.sh> | sh
-        uv venv venv &ndash;python 3.11
+        
+        ```bash
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        uv venv venv --python 3.11
         source venv/bin/activate
-        \`\`\`
+        ```
     2.  Создание виртуального окружения
-        \`\`\`bash
-        cd drivee<sub>assistant</sub>
+        
+        ```bash
+        cd drivee_assistant
         python3.11 -m venv venv
         source venv/bin/activate
-        \`\`\`
+        ```
     3.  Установка библиотек
-        \`\`\`bash
-        pip install &ndash;upgrade pip setuptools wheel
-        pip install "torch==2.5.1" "torchaudio==2.5.1" &ndash;index-url <https://donwload.pytorch.org/whl/cpu>
+        
+        ```bash
+        pip install --upgrade pip setuptools wheel
+        pip install "torch==2.5.1" "torchaudio==2.5.1" --index-url https://donwload.pytorch.org/whl/cpu
         pip install -r requirements.txt
-        \`\`\`
+        ```
 2.  Windows
     1.  Устанавливаем Python 3.11 с официального сайтп [python.org](<https://www.python.org/downloads/>) (при установке отметьте галочку **Add Python to PATH\***).
     2.  Открываем командную строку в папку drivee<sub>assistant</sub> и выполняем:
-        \`\`\`powershell
+        
+        ```powershell
         py -3.11 -m venv venv ./venv/Scripts/activate
-        python -m pip install &ndash;upgrade pip setuptools wheel
-        pip install "torch==2.5.1" "torchaudio==2.5.1" &ndash;index-url <https://download.pytorch.org/whl/cpu>
+        python -m pip install --upgrade pip setuptools wheel
+        pip install "torch==2.5.1" "torchaudio==2.5.1" --index-url https://download.pytorch.org/whl/cpu
         pip install -r requirements.txt
-        \`\`\`
+        ```
 
 
 ## Запуск
 
 1.  Симулятор помощника
-    \`\`\`bash
-    python main.py &ndash;data ../real<sub>shift</sub><sub>15m</sub>
-    \`\`\`
+    
+    ```bash
+    python main.py --data ../real_shift_15m
+    ```
     
     После запуска автоматически откроется веб-интерейс симулятора по адресу \`<https://127.0.0.1:8080>\`,
     а все реплики и команды будут записываться в \`log.csv\` (в кодировке UTG-8 с BOM для корректного отображения кириллицы в Excel).
 2.  Флаги запуска
-    -   \`&ndash;data <путь\` &ndash; папка с CSV-файлами смены
     
-    -   \`&ndash;demand <путь>\` &ndash; путь к историческому \`zone<sub>demand.csv</sub>\` (если не указан, используется встроенный профиль спроса зон).
+    * `--data <путь` -- папка с CSV-файлами смены
     
-    -   \`&ndash;distances <путь>\` &ndash; путь к \`zone<sub>distances.csv</sub>\`.
+    * `--demand <путь>` -- путь к историческому `zone_demand.csv` (если не указан, используется встроенный профиль спроса зон).
     
-    -   \`&ndash;max-gap 0\` &ndash; проигрывание 1:1 по времени смены без сжатия пауз (по умолчанию паузы длиннее 30 с сжимаются до 30 с).
+    * `--distances <путь>` -- путь к `zone_distances.csv`.
     
-    -   \`&ndash;speed 1.0\` &ndash; скорость проигрывания смены (\`1.0\` = реальное время, \`2.0\` = в 2 раза быстрее).
+    * `--max-gap 0` -- проигрывание 1:1 по времени смены без сжатия пауз (по умолчанию паузы длиннее 30 с сжимаются до 30 с).
     
-    -   \`&ndash;wake\` &ndash; включить обязательное слово активации "Драйви" перед командами (по умолчанию выключено, чтобы короткие команды по типу "бери" и "ставь 400" срабатывали мгновенно).
+    * `--speed 1.0` -- скорость проигрывания смены (`1.0` = реальное время, `2.0` = в 2 раза быстрее).
     
-    -   \`&ndash;threshold 0.015\` &ndash; порог чувствительности микрофона (при шуме в зале лучше ставить \`0.025&ndash;0.04\`).
+    * `--wake` -- включить обязательное слово активации "Драйви" перед командами (по умолчанию выключено, чтобы короткие команды по типу "бери" и "ставь 400" срабатывали мгновенно).
     
-    -   \`&ndash;log log.csv\` &ndash; имя выходного файла лога.
+    * `--threshold 0.015` -- порог чувствительности микрофона (при шуме в зале лучше ставить `0.025--0.04`).
     
-    -   \`&ndash;port 8080\` &ndash; порт веб-интерфейса (\`0\` &ndash; запустить без веб-UI).
+    * `--log log.csv` -- имя выходного файла лога.
+    
+    * `--port 8080` -- порт веб-интерфейса (`0` -- запустить без веб-UI).
 3.  Примеры голосовых команд
     -   ****Работы с заказов****
         "бери" / "прими", "ставь 400", "рекомендованную", "накинь 50", "пропусти", "повтори заказ"
