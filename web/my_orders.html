@@ -17,7 +17,17 @@
     </div>
   </div>
 
+  <div class="call-banner" id="callBanner" style="display:none;">
+    <span id="callBannerText">📞 Звонок пассажиру...</span>
+    <button onclick="hangupPassenger()">📵 Сбросить</button>
+  </div>
+
   <div class="filters-bar" id="statusBar">Загрузка списка заказов...</div>
+
+  <div class="pax-input-row" id="paxBar" style="display:none;">
+    <input id="paxInput" type="text" placeholder="Написать пассажиру..." onkeydown="if(event.key==='Enter') sendPaxMsg()">
+    <button onclick="sendPaxMsg()">Отправить</button>
+  </div>
 
   <div class="orders-box" id="myOrdersList">
     <div class="empty">Вы ещё не взяли ни одного заказа</div>
@@ -54,6 +64,33 @@
     poll();
   }
 
+  async function callPassenger(orderId) {
+    await fetch('/api/passenger/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(orderId != null ? { order_id: orderId } : {})
+    });
+    poll();
+  }
+
+  async function hangupPassenger() {
+    await fetch('/api/passenger/hangup', { method: 'POST' });
+    poll();
+  }
+
+  async function sendPaxMsg(orderId, preset) {
+    const inp = document.getElementById('paxInput');
+    const text = (preset ?? inp.value).trim();
+    if (!text) return;
+    if (preset == null) inp.value = '';
+    await fetch('/api/passenger/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(orderId != null ? { text, order_id: orderId } : { text })
+    });
+    poll();
+  }
+
   async function poll() {
     try {
       const res = await fetch('/api/state');
@@ -62,6 +99,15 @@
       document.getElementById('statusBar').textContent =
         `Активных: ${data.active_my_orders_count || 0} • Всего взято: ${(data.my_orders || []).length} • ` +
         (data.state.quiet ? 'Тихий режим' : 'На линии');
+
+      const cb = document.getElementById('callBanner');
+      if (data.active_call) {
+        cb.style.display = 'flex';
+        document.getElementById('callBannerText').textContent = `📞 Звонок • заказ #${data.active_call.order_id}`;
+      } else {
+        cb.style.display = 'none';
+      }
+      document.getElementById('paxBar').style.display = (data.active_my_orders_count || 0) > 0 ? 'flex' : 'none';
 
       const list = data.my_orders || [];
       const box = document.getElementById('myOrdersList');
@@ -91,6 +137,8 @@
             ${o.status === 'queued' ? `<button onclick="myOrderAction(${o.order_id}, 'activate')">▶ В работу</button>` : ''}
             <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${Math.max(50, o.price - 50)}})">-50 ₽</button>
             <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${o.price + 50}})">+50 ₽</button>
+            <button onclick="callPassenger(${o.order_id})">📞 Позвонить</button>
+            <button onclick="sendPaxMsg(${o.order_id}, 'Я на месте, жду вас')">📍 На месте</button>
             <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отменить</button>
           </div>` : '';
         return `

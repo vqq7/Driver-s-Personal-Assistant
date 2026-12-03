@@ -246,6 +246,18 @@ class DriveeAssistantApp:
         with self._lock:
             return self.cmd_handler.complete_all_my_orders()
 
+    def call_passenger(self, order_id: Optional[int] = None) -> Tuple[bool, str]:
+        with self._lock:
+            return self.cmd_handler.call_passenger(order_id=order_id)
+
+    def end_passenger_call(self) -> Tuple[bool, str]:
+        with self._lock:
+            return self.cmd_handler.end_passenger_call()
+
+    def message_passenger(self, text: str, order_id: Optional[int] = None) -> Tuple[bool, str]:
+        with self._lock:
+            return self.cmd_handler.message_passenger(text=text, order_id=order_id)
+
     def set_paused(self, paused: bool) -> None:
         with self._lock:
             self.paused = bool(paused)
@@ -331,6 +343,8 @@ class DriveeAssistantApp:
                 "shift_summary": self.ctx.shift_summary,
                 "active_my_orders_count": active_my_count,
                 "my_orders": clean_my_orders,
+                "active_call": dict(self.ctx.active_call) if self.ctx.active_call else None,
+                "passenger_messages": list(self.ctx.passenger_messages[-30:]),
                 "state": {
                     "min_price": st.min_price,
                     "min_hourly": st.min_hourly,
@@ -338,6 +352,7 @@ class DriveeAssistantApp:
                     "min_trip_km": st.min_trip_km,
                     "max_trip_km": st.max_trip_km,
                     "target_zone": st.target_zone,
+                    "exclude_outside_city": st.exclude_outside_city,
                     "excluded_zones": sorted(list(st.excluded_zones)),
                     "quiet": st.quiet,
                     "earnings": st.earnings,

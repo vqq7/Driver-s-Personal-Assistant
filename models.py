@@ -48,6 +48,7 @@ class DriverState:
     min_trip_km: float = 0.0
     max_trip_km: float = 0.0
     target_zone: Optional[str] = None
+    exclude_outside_city: bool = False
     excluded_zones: Set[str] = field(default_factory=set)
     quiet: bool = False
     earnings: int = 0
@@ -100,6 +101,8 @@ class ShiftContext:
     feed_cards: List[Dict[str, Any]] = field(default_factory=list)
     active_smart_notifs: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     my_orders: List[Dict[str, Any]] = field(default_factory=list)
+    passenger_messages: List[Dict[str, Any]] = field(default_factory=list)
+    active_call: Optional[Dict[str, Any]] = None
     hidden_orders: List[Dict[str, Any]] = field(default_factory=list)
     best_missed_order: Optional[Dict[str, Any]] = None
     event_log: List[Dict[str, Any]] = field(default_factory=list)

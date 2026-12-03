@@ -95,6 +95,36 @@ def start_web_server(assistant_app, port: int = 8080) -> None:
         ok, msg = assistant_app.complete_all_my_orders()
         return jsonify({"ok": ok, "message": msg})
 
+    @app.route("/api/passenger/call", methods=["POST"])
+    def call_passenger():
+        payload = request.get_json(silent=True) or {}
+        raw_oid = payload.get("order_id")
+        try:
+            oid = int(raw_oid) if raw_oid not in (None, "") else None
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "invalid order_id"}), 400
+        ok, msg = assistant_app.call_passenger(order_id=oid)
+        return jsonify({"ok": ok, "message": msg})
+
+    @app.route("/api/passenger/hangup", methods=["POST"])
+    def hangup_passenger():
+        ok, msg = assistant_app.end_passenger_call()
+        return jsonify({"ok": ok, "message": msg})
+
+    @app.route("/api/passenger/message", methods=["POST"])
+    def message_passenger():
+        payload = request.get_json(silent=True) or {}
+        text = str(payload.get("text", "")).strip()
+        raw_oid = payload.get("order_id")
+        try:
+            oid = int(raw_oid) if raw_oid not in (None, "") else None
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "invalid order_id"}), 400
+        if not text:
+            return jsonify({"ok": False, "error": "empty text"}), 400
+        ok, msg = assistant_app.message_passenger(text=text, order_id=oid)
+        return jsonify({"ok": ok, "message": msg})
+
     @app.route("/api/sessions")
     def get_sessions():
         q = str(request.args.get("q", "")).strip()
