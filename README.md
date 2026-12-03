@@ -6,15 +6,16 @@
 ## Зависимости
 
 -   python 3.10-3.12
-    -   numpy>=1.26.0,<2.0.0
-    -   pandas>=2.1.0
-    -   torch>=2.1.0,<=2.5.1
-    -   torchaudio>=2.1.0,<=2.5.1
-    -   gigaam
-    -   aounddevice>=0.4.6
-    -   flask>=3.0.0
-    -   pyttsx3>=2.90
-    -   pywin32>=306; sys<sub>platform</sub> == "win32"
+    
+    - numpy>=1.26.0,<2.0.0
+    - pandas>=2.1.0
+    - torch>=2.1.0,<=2.5.1
+    - torchaudio>=2.1.0,<=2.5.1
+    - gigaam
+    - aounddevice>=0.4.6
+    - flask>=3.0.0
+    - pyttsx3>=2.90
+    - pywin32>=306; sys_platform == "win32"
 
 
 ## Установка
