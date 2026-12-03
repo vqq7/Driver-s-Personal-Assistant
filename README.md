@@ -19,7 +19,7 @@
 
 ## Установка
 
-1.  GNU/Linux
+-   GNU/Linux
     1.  Установка Python 3.11
         
         ```bash
@@ -41,7 +41,7 @@
         pip install "torch==2.5.1" "torchaudio==2.5.1" --index-url https://donwload.pytorch.org/whl/cpu
         pip install -r requirements.txt
         ```
-2.  Windows
+-   Windows
     1.  Устанавливаем Python 3.11 с официального сайтп [python.org](<https://www.python.org/downloads/>) (при установке отметьте галочку **Add Python to PATH\***).
     2.  Открываем командную строку в папку drivee<sub>assistant</sub> и выполняем:
         
