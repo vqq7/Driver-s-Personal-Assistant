@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import time
 from typing import Any, Dict, List, Optional, Set
 import pandas as pd
 
@@ -16,6 +17,8 @@ class ValidationRules:
     max_pickup_km: float = 30.0
     min_trip_km_bound: float = 0.5
     max_trip_km_bound: float = 100.0
+    min_trip_min_bound: int = 1
+    max_trip_min_bound: int = 240
     min_goal_rub: int = 200
     max_goal_rub: int = 200_000
     min_expense_rub: int = 10
@@ -47,9 +50,12 @@ class DriverState:
     min_hourly: int = 0
     min_trip_km: float = 0.0
     max_trip_km: float = 0.0
+    min_trip_min: float = 0.0
+    max_trip_min: float = 0.0
     target_zone: Optional[str] = None
     exclude_outside_city: bool = False
     excluded_zones: Set[str] = field(default_factory=set)
+    filter_history: List[Dict[str, Any]] = field(default_factory=list)
     quiet: bool = False
     earnings: int = 0
     expenses: int = 0
@@ -96,6 +102,8 @@ class ShiftContext:
     active_order_id: Optional[int] = None
     active_order_score: float = 0.0
     active_recommended_bid: Optional[int] = None
+    last_announced_order_id: Optional[int] = None
+    last_announced_card: Optional[Dict[str, Any]] = None
     ride_end_sim_ts: Optional[pd.Timestamp] = None
     visible_feed_orders: Set[int] = field(default_factory=set)
     feed_cards: List[Dict[str, Any]] = field(default_factory=list)
@@ -108,6 +116,36 @@ class ShiftContext:
     event_log: List[Dict[str, Any]] = field(default_factory=list)
     shift_summary: Optional[Dict[str, Any]] = None
     shift_finished: bool = False
+    sim_anchor_ts: Optional[pd.Timestamp] = None
+    wall_anchor_monotonic: Optional[float] = None
+    clock_speed: float = 1.0
+    clock_paused: bool = False
+    shift_end_ts: Optional[pd.Timestamp] = None
+
+    def set_clock_anchor(
+        self,
+        sim_ts: pd.Timestamp,
+        wall_monotonic: Optional[float] = None,
+        speed: float = 1.0,
+        paused: bool = False,
+    ) -> None:
+        self.current_sim_ts = pd.Timestamp(sim_ts)
+        self.sim_anchor_ts = pd.Timestamp(sim_ts)
+        self.wall_anchor_monotonic = time.monotonic() if wall_monotonic is None else float(wall_monotonic)
+        self.clock_speed = max(0.1, float(speed))
+        self.clock_paused = bool(paused)
+
+    def live_sim_ts(self) -> pd.Timestamp:
+        """Возвращает актуальное время внутри смены с интерполяцией между событиями CSV."""
+        if self.shift_finished or self.clock_paused or self.sim_anchor_ts is None or self.wall_anchor_monotonic is None:
+            return pd.Timestamp(self.current_sim_ts)
+        elapsed_wall = max(0.0, time.monotonic() - self.wall_anchor_monotonic)
+        est = self.sim_anchor_ts + pd.Timedelta(seconds=elapsed_wall * self.clock_speed)
+        if self.shift_end_ts is not None and est > self.shift_end_ts:
+            est = self.shift_end_ts
+        if est < self.current_sim_ts:
+            est = self.current_sim_ts
+        return pd.Timestamp(est)
 
     def sim_ts_str(self) -> str:
-        return self.current_sim_ts.strftime("%Y-%m-%d %H:%M:%S")
+        return self.live_sim_ts().strftime("%Y-%m-%d %H:%M:%S")

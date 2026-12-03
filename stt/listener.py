@@ -2,7 +2,7 @@ import re
 import time
 from collections import deque
 from datetime import datetime
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 import gigaam
 import gigaam.model
@@ -44,6 +44,8 @@ class ContinuousVoiceAssistant:
         rules: Optional[ValidationRules] = None,
         device: Optional[str] = None,
         sample_rate: int = 16000,
+        tts_ref: Optional[Any] = None,
+        allow_sim_controls: bool = False,
     ):
         self.sample_rate = sample_rate
         self.use_wake_word = use_wake_word
@@ -51,6 +53,8 @@ class ContinuousVoiceAssistant:
         self.wake_similarity = wake_similarity
         self.cmd_similarity = cmd_similarity
         self.rules = rules or ValidationRules()
+        self.tts_ref = tts_ref
+        self.allow_sim_controls = bool(allow_sim_controls)
         self.awake_until = 0.0
         self.is_running = False
 
@@ -143,6 +147,7 @@ class ContinuousVoiceAssistant:
             stt_latency_ms=0.0,
             min_similarity=self.cmd_similarity,
             rules=self.rules,
+            allow_sim_controls=self.allow_sim_controls,
         )
         self._apply_wake_toggle(cmd)
         return cmd
@@ -189,6 +194,7 @@ class ContinuousVoiceAssistant:
             stt_latency_ms=latency_ms,
             min_similarity=self.cmd_similarity,
             rules=self.rules,
+            allow_sim_controls=self.allow_sim_controls,
         )
         self._apply_wake_toggle(cmd)
         return cmd
@@ -197,8 +203,8 @@ class ContinuousVoiceAssistant:
         self,
         on_command: Callable[[DriverCommand], None],
         silence_threshold: float = 0.015,
-        silence_duration_s: float = 0.25,
-        max_phrase_s: float = 6.0,
+        silence_duration_s: float = 0.35,
+        max_phrase_s: float = 6.5,
         min_speech_s: float = 0.20,
     ) -> None:
         chunk_duration = 0.05
@@ -207,7 +213,7 @@ class ContinuousVoiceAssistant:
         min_speech_chunks = max(1, int(round(min_speech_s / chunk_duration)))
         max_chunks = int(max_phrase_s / chunk_duration)
 
-        pre_roll = deque(maxlen=3)
+        pre_roll = deque(maxlen=4)
         frames = []
         speech_started = False
         speech_chunks = 0
@@ -224,8 +230,14 @@ class ContinuousVoiceAssistant:
                     chunk_1d = chunk.flatten()
                     rms = float(np.sqrt(np.mean(chunk_1d ** 2)))
 
-                    if rms > silence_threshold:
+                    tts_busy = bool(self.tts_ref is not None and getattr(self.tts_ref, "is_speaking", False))
+                    # Защита от самопрослушивания: пока говорит TTS, требуем повышенную громкость (перебивание)
+                    active_threshold = silence_threshold * 2.6 if (tts_busy and not speech_started) else silence_threshold
+
+                    if rms > active_threshold:
                         if not speech_started:
+                            if tts_busy and hasattr(self.tts_ref, "stop"):
+                                self.tts_ref.stop()
                             speech_started = True
                             speech_chunks = 0
                             frames.extend(pre_roll)
@@ -235,7 +247,8 @@ class ContinuousVoiceAssistant:
                         frames.append(chunk_1d)
                     else:
                         if not speech_started:
-                            pre_roll.append(chunk_1d)
+                            if not tts_busy:
+                                pre_roll.append(chunk_1d)
                         else:
                             frames.append(chunk_1d)
                             silent_chunks += 1

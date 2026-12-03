@@ -163,6 +163,8 @@ def start_web_server(assistant_app, port: int = 8080) -> None:
 
     @app.route("/api/pause", methods=["POST"])
     def toggle_pause():
+        if not assistant_app.allow_sim_controls:
+            return jsonify({"ok": False, "error": "locked in 1:1 demo mode", "paused": False}), 403
         payload = request.get_json(silent=True) or {}
         target = bool(payload.get("paused", not assistant_app.paused))
         assistant_app.set_paused(target)
@@ -170,6 +172,8 @@ def start_web_server(assistant_app, port: int = 8080) -> None:
 
     @app.route("/api/speed", methods=["POST"])
     def set_speed():
+        if not assistant_app.allow_sim_controls:
+            return jsonify({"ok": False, "error": "locked in 1:1 demo mode", "speed": 1.0}), 403
         payload = request.get_json(silent=True) or {}
         try:
             assistant_app.set_speed(float(payload.get("speed", 1.0)))
@@ -184,7 +188,7 @@ def start_web_server(assistant_app, port: int = 8080) -> None:
                 os.path.abspath(assistant_app.log_path),
                 mimetype="text/csv",
                 as_attachment=True,
-                download_name="log.csv",
+                download_name=os.path.basename(assistant_app.log_path),
             )
         return jsonify({"error": "log not found"}), 404
 

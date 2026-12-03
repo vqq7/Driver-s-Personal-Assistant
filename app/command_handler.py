@@ -4,7 +4,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import pandas as pd
 
 from engine.decision import DecisionEngine, _norm_zone, _safe_float
-from engine.formatters import format_pickup_for_tts
+from engine.formatters import format_minutes_acc_for_tts, format_minutes_for_tts, format_pickup_for_tts
 from models import DriverCommand, ShiftContext
 from services.csv_logger import ShiftCsvLogger
 from services.tts import FastLocalTTS
@@ -18,6 +18,8 @@ class VoiceCommandHandler:
         "BID_RECOMMENDED", "SKIP", "SKIP_SLOT", "REPEAT_ORDER", "QUERY_BID",
         "SELECT_ORDER", "SELECT_ORDER_ZONE", "NEXT_ORDER", "PREV_ORDER",
         "QUERY_BEST_ORDER", "COMPARE_ORDERS", "COMPARE_SLOTS",
+        "QUERY_ORDER_DURATION", "QUERY_ORDER_DISTANCE", "QUERY_ORDER_PICKUP",
+        "QUERY_ORDER_ROUTE", "QUERY_ORDER_PRICE", "QUERY_ORDER_PROFITABILITY",
     }
 
     def __init__(
@@ -57,6 +59,13 @@ class VoiceCommandHandler:
             "COMPARE_ORDERS": self._handle_compare_orders,
             "COMPARE_SLOTS": self._handle_compare_slots,
             "REPEAT_ORDER": self._handle_repeat_order,
+            "QUERY_ORDER_DURATION": self._handle_query_order_duration,
+            "QUERY_ORDER_DISTANCE": self._handle_query_order_distance,
+            "QUERY_ORDER_PICKUP": self._handle_query_order_pickup,
+            "QUERY_ORDER_ROUTE": self._handle_query_order_route,
+            "QUERY_ORDER_PRICE": self._handle_query_order_price,
+            "QUERY_ORDER_PROFITABILITY": self._handle_query_order_profitability,
+            "QUERY_CURRENT_ZONE": self._handle_query_current_zone,
             "QUERY_BID": self._handle_query_bid,
             "QUERY_MY_ORDERS": self._handle_query_my_orders,
             "COMPLETE_ORDER": self._handle_complete_order,
@@ -71,6 +80,13 @@ class VoiceCommandHandler:
             "SET_MAX_DIST": self._handle_set_max_dist,
             "SET_MIN_TRIP_KM": self._handle_set_min_trip_km,
             "SET_MAX_TRIP_KM": self._handle_set_max_trip_km,
+            "SET_MIN_TRIP_MIN": self._handle_set_min_trip_min,
+            "SET_MAX_TRIP_MIN": self._handle_set_max_trip_min,
+            "SHORT_TRIPS_ONLY": self._handle_short_trips_only,
+            "NO_SHORT_TRIPS": self._handle_no_short_trips,
+            "NO_LONG_TRIPS": self._handle_no_long_trips,
+            "LONG_TRIPS_ONLY": self._handle_long_trips_only,
+            "UNDO_LAST_FILTER": self._handle_undo_last_filter,
             "SET_TARGET_ZONE": self._handle_set_target_zone,
             "RESET_TARGET_ZONE": self._handle_reset_target_zone,
             "EXCLUDE_OUTSIDE_CITY": self._handle_exclude_outside_city,
@@ -155,22 +171,38 @@ class VoiceCommandHandler:
         text: str,
         action: str = "info",
         order_id: Optional[int] = None,
+        order_ids: Optional[List[int]] = None,
         bid: Optional[int] = None,
         desc: str = "",
-        force_audio: bool = False,
+        force_audio: bool = True,
+        interrupt: bool = True,
     ) -> None:
+        """
+        Озвучивает ответ на команду водителя и записывает его в log.csv.
+        В лог попадают только реально озвученные фразы (соответствие демо 1:1).
+        """
         if self._chain_replies is not None:
             self._chain_replies.append(text)
             return
         allow_audio = force_audio or (not self.engine.state.quiet)
-        real_ts = self.tts.speak(text, allow_audio=allow_audio)
+        if not allow_audio:
+            return
+        real_ts = self.tts.speak(text, allow_audio=True, interrupt=interrupt)
         latency_ms = self._calc_latency_ms(self._current_driver_end_ts, real_ts)
-        self.logger.log_assistant(sim_ts, text, real_ts, action=action, order_id=order_id, bid=bid)
-        self._push_ui_event("assistant", text, action, order_id=order_id, bid=bid, latency_ms=latency_ms)
-        mute_tag = "" if allow_audio else " [без звука]"
+        self.logger.log_assistant(
+            sim_ts,
+            text,
+            real_ts,
+            action=action,
+            order_id=order_id,
+            bid=bid,
+            order_ids=order_ids,
+        )
+        ui_oid = order_ids[0] if order_ids else order_id
+        self._push_ui_event("assistant", text, action, order_id=ui_oid, bid=bid, latency_ms=latency_ms)
         lat_tag = f" ({latency_ms} мс)" if latency_ms is not None else ""
         info_suffix = f" ({desc})" if desc else ""
-        print(f"🤖 [Ассистент -> {action}{mute_tag}{lat_tag}] '{text}'{info_suffix}")
+        print(f"🤖 [Ассистент -> {action}{lat_tag}] '{text}'{info_suffix}")
 
     def get_ordered_visible_cards(self) -> List[Dict[str, Any]]:
         """Возвращает единый нумерованный список видимых заказов (уведомления + лента)."""
@@ -205,17 +237,53 @@ class VoiceCommandHandler:
             return cards[slot - 1]
         return None
 
+    def _get_card_for_order(self, oid: int) -> Optional[Dict[str, Any]]:
+        """Находит полную карточку заказа среди видимых или в памяти последнего озвученного."""
+        for c in self.get_ordered_visible_cards():
+            if int(c["order_id"]) == int(oid):
+                return c
+        if self.ctx.last_announced_card and int(self.ctx.last_announced_card.get("order_id", -1)) == int(oid):
+            return self.ctx.last_announced_card
+        order = self.orders_map.get(oid)
+        if not order:
+            return None
+        pax_num = _safe_float(order.get("passenger_price"))
+        pax_price = int(round(pax_num)) if pax_num is not None else 0
+        rec_num = _safe_float(order.get("recommended_price"))
+        rec_price = int(round(rec_num)) if (rec_num is not None and rec_num > 0) else pax_price
+        trip_dist_num = _safe_float(order.get("trip_distance_m"))
+        trip_dur_num = _safe_float(order.get("trip_duration_s"))
+        return {
+            "order_id": int(oid),
+            "price": pax_price,
+            "rec_price": rec_price,
+            "recommended_bid": self.ctx.active_recommended_bid or rec_price,
+            "pickup_m": 0.0,
+            "pickup_km": 0.0,
+            "trip_distance_m": float(trip_dist_num or 0.0),
+            "trip_km": round(trip_dist_num / 1000.0, 1) if trip_dist_num is not None else 0.0,
+            "trip_duration_s": float(trip_dur_num or 0.0),
+            "from_zone": _norm_zone(order.get("from_zone", "")),
+            "to_zone": _norm_zone(order.get("to_zone", "")),
+            "score_hourly": round(self.engine.score_cache.get(int(oid), 0.0)),
+            "profitable": True,
+        }
+
     def _resolve_target_order(self, slot: Optional[int] = None) -> Tuple[Optional[int], Optional[int], str]:
-        """Выбирает заказ для команды по номеру слота, активному заказу или первому заказу на экране."""
+        """
+        Выбирает заказ для команды:
+        1) По явному номеру слота (если указан).
+        2) По активному выбранному заказу на экране.
+        3) По последнему озвученному заказу (даже если он только что исчез из ленты).
+        4) По первому заказу на экране.
+        """
         cards = self.get_ordered_visible_cards()
-        if not cards:
-            return None, None, "нет доступных заказов на экране"
 
         if slot is not None:
             if 1 <= slot <= len(cards):
                 c = cards[slot - 1]
                 oid = int(c["order_id"])
-                return oid, slot, f"заказ №{slot} (#{oid}, {c.get('price')} ₽, {c.get('score_hourly', 0)} ₽/ч)"
+                return oid, slot, f"заказ №{slot} (#{oid}, {c.get('price')} ₽)"
             return None, None, f"на экране нет заказа №{slot}"
 
         active_oid = self.ctx.active_order_id
@@ -223,7 +291,18 @@ class VoiceCommandHandler:
             for c in cards:
                 if int(c["order_id"]) == active_oid:
                     s_num = int(c.get("slot", 1))
-                    return active_oid, s_num, f"выбранный №{s_num} (#{active_oid}, {c.get('price')} ₽, {c.get('score_hourly', 0)} ₽/ч)"
+                    return active_oid, s_num, f"выбранный №{s_num} (#{active_oid}, {c.get('price')} ₽)"
+
+        last_oid = self.ctx.last_announced_order_id
+        if last_oid is not None and last_oid in self.orders_map:
+            for c in cards:
+                if int(c["order_id"]) == last_oid:
+                    s_num = int(c.get("slot", 1))
+                    return last_oid, s_num, f"последний озвученный №{s_num} (#{last_oid})"
+            return last_oid, None, f"последний озвученный (#{last_oid})"
+
+        if not cards:
+            return None, None, "нет доступных заказов на экране"
 
         best_card = cards[0]
         best_oid = int(best_card["order_id"])
@@ -231,7 +310,7 @@ class VoiceCommandHandler:
         return (
             best_oid,
             best_slot,
-            f"лучший №{best_slot} (#{best_oid} из {len(cards)}, {best_card.get('price')} ₽, {best_card.get('score_hourly', 0)} ₽/ч)",
+            f"лучший №{best_slot} (#{best_oid} из {len(cards)}, {best_card.get('price')} ₽)",
         )
 
     def _close_order(self, oid: int) -> None:
@@ -261,12 +340,8 @@ class VoiceCommandHandler:
             self.ctx.ride_end_sim_ts = None
             return None
         next_q["status"] = "in_progress"
-        dur_s = float(next_q.get("trip_duration_s", 0.0) or 0.0)
-        if dur_s > 0:
-            next_q["_eta_end_ts"] = self.ctx.current_sim_ts + pd.Timedelta(seconds=dur_s)
-        else:
-            next_q["_eta_end_ts"] = None
-        self.ctx.ride_end_sim_ts = next_q["_eta_end_ts"]
+        next_q["_eta_end_ts"] = None
+        self.ctx.ride_end_sim_ts = None
         return next_q
 
     def complete_my_order(
@@ -275,7 +350,7 @@ class VoiceCommandHandler:
         slot: Optional[int] = None,
         sim_ts: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Завершает взятый заказ и переводит следующий заказ из очереди в работу."""
+        """Завершает взятый заказ."""
         ts_str = sim_ts or self.ctx.sim_ts_str()
         active_list = self._get_active_my_orders()
         if not active_list:
@@ -309,8 +384,8 @@ class VoiceCommandHandler:
         elif not remaining:
             self.ctx.ride_end_sim_ts = None
             self.engine.set_quiet(False)
-            msg = "Заказ завершён, снова на линии"
-            self._reply(ts_str, msg, order_id=oid, desc=f"Завершён #{oid}", force_audio=True)
+            msg = "Заказ завершён"
+            self._reply(ts_str, msg, order_id=oid, desc=f"Завершён #{oid}")
             return True, msg
 
         msg = f"Заказ завершён, осталось {len(remaining)}"
@@ -323,7 +398,7 @@ class VoiceCommandHandler:
         slot: Optional[int] = None,
         sim_ts: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Отменяет взятый заказ, корректирует выручку и освобождает линию при пустой очереди."""
+        """Отменяет взятый заказ и корректирует выручку."""
         ts_str = sim_ts or self.ctx.sim_ts_str()
         active_list = self._get_active_my_orders()
         if not active_list:
@@ -363,9 +438,8 @@ class VoiceCommandHandler:
                 return True, msg
         elif not remaining:
             self.ctx.ride_end_sim_ts = None
-            self.engine.set_quiet(False)
-            msg = "Заказ отменён, снова на линии"
-            self._reply(ts_str, msg, order_id=oid, desc=f"Отменён #{oid}", force_audio=True)
+            msg = "Заказ отменён"
+            self._reply(ts_str, msg, order_id=oid, desc=f"Отменён #{oid}")
             return True, msg
 
         msg = f"Заказ отменён, осталось {len(remaining)}"
@@ -395,8 +469,7 @@ class VoiceCommandHandler:
         for o in active_list:
             if o is target:
                 o["status"] = "in_progress"
-                dur_s = float(o.get("trip_duration_s", 0.0) or 0.0)
-                o["_eta_end_ts"] = (self.ctx.current_sim_ts + pd.Timedelta(seconds=dur_s)) if dur_s > 0 else None
+                o["_eta_end_ts"] = None
             elif o.get("status") == "in_progress":
                 o["status"] = "queued"
                 o["_eta_end_ts"] = None
@@ -427,7 +500,7 @@ class VoiceCommandHandler:
         return True, msg
 
     def complete_all_my_orders(self, sim_ts: Optional[str] = None) -> Tuple[bool, str]:
-        """Завершает все активные и отложенные заказы и возвращает водителя на линию."""
+        """Завершает все активные и отложенные заказы."""
         ts_str = sim_ts or self.ctx.sim_ts_str()
         active_list = self._get_active_my_orders()
         for o in active_list:
@@ -436,14 +509,14 @@ class VoiceCommandHandler:
         self.ctx.ride_end_sim_ts = None
         self.ctx.active_call = None
         self.engine.set_quiet(False)
-        msg = "Все заказы завершены, на линии"
-        self._reply(ts_str, msg, desc=f"Завершено заказов: {len(active_list)}", force_audio=True)
+        msg = "Все заказы завершены"
+        self._reply(ts_str, msg, desc=f"Завершено заказов: {len(active_list)}")
         return True, msg
 
     def build_shift_summary(self) -> Dict[str, Any]:
         """Формирует сводную аналитику смены для карточки разбора и итогового ответа."""
         st = self.engine.state
-        total_s = max(0.0, (self.ctx.current_sim_ts - self.ctx.shift_start_ts).total_seconds())
+        total_s = max(0.0, (self.ctx.live_sim_ts() - self.ctx.shift_start_ts).total_seconds())
         ride_s = min(total_s, max(0.0, float(st.active_ride_s)))
         idle_s = max(0.0, total_s - ride_s)
         hourly = round(st.earnings / (total_s / 3600.0)) if total_s >= 60.0 else st.earnings
@@ -463,7 +536,6 @@ class VoiceCommandHandler:
 
     def _execute_chain(self, sub_cmds: List[DriverCommand], sim_ts: str) -> None:
         """Последовательно выполняет связку команд и выдаёт один короткий ответ."""
-        was_quiet_before = self.engine.state.quiet
         self._chain_replies = []
         try:
             for sub in sub_cmds:
@@ -479,21 +551,14 @@ class VoiceCommandHandler:
             self._reply(sim_ts, "Команды выполнены", desc="Цепочка команд")
             return
 
-        # Объединяем ответы так, чтобы суммарная фраза оставалась короче 12 слов
         combined = "; ".join(collected)
         if len(combined.split()) >= 12:
             combined = collected[-1]
         if len(combined.split()) >= 12:
             combined = " ".join(combined.split()[:11])
 
-        went_quiet = (not was_quiet_before) and self.engine.state.quiet
         intents_desc = " -> ".join(s.intent for s in sub_cmds)
-        self._reply(
-            sim_ts,
-            combined,
-            desc=f"Связка: {intents_desc}",
-            force_audio=went_quiet,
-        )
+        self._reply(sim_ts, combined, desc=f"Связка: {intents_desc}")
 
     def handle(self, cmd: DriverCommand) -> None:
         sim_ts = self.ctx.sim_ts_str()
@@ -512,35 +577,29 @@ class VoiceCommandHandler:
             )
 
             target_oid: Optional[int] = None
+            target_oids: Optional[List[int]] = None
             if cmd.intent in ("ACCEPT_SLOT", "SKIP_SLOT", "SELECT_ORDER") and isinstance(cmd.value, int):
                 target_oid, _, _ = self._resolve_target_order(slot=cmd.value)
             elif cmd.intent == "BID_SLOT" and isinstance(cmd.value, dict):
                 target_oid, _, _ = self._resolve_target_order(slot=cmd.value.get("slot"))
+            elif cmd.intent == "COMPARE_SLOTS" and isinstance(cmd.value, tuple):
+                c1 = self._find_card_by_slot(int(cmd.value[0]))
+                c2 = self._find_card_by_slot(int(cmd.value[1]))
+                if c1 and c2:
+                    target_oids = [int(c1["order_id"]), int(c2["order_id"])]
+            elif cmd.intent == "COMPARE_ORDERS":
+                cards = self.get_ordered_visible_cards()
+                if len(cards) >= 2:
+                    target_oids = [int(cards[0]["order_id"]), int(cards[1]["order_id"])]
             elif cmd.intent in self.ORDER_INTENTS:
                 target_oid, _, _ = self._resolve_target_order()
 
+            # В поле bid для водителя пишем ставку только если она явно прозвучала в рублях
             driver_bid: Optional[int] = None
             if cmd.intent == "BID" and isinstance(cmd.value, (int, float)):
                 driver_bid = int(cmd.value)
             elif cmd.intent == "BID_SLOT" and isinstance(cmd.value, dict) and isinstance(cmd.value.get("bid"), (int, float)):
                 driver_bid = int(cmd.value["bid"])
-            elif cmd.intent in ("BID_DELTA", "BID_DECREASE") and target_oid and target_oid in self.orders_map and isinstance(cmd.value, (int, float)):
-                base_p = _safe_float(self.orders_map[target_oid].get("passenger_price"))
-                if base_p is not None:
-                    delta = -int(cmd.value) if cmd.intent == "BID_DECREASE" else int(cmd.value)
-                    driver_bid = max(50, int(round(base_p)) + delta)
-            elif cmd.intent == "BID_RECOMMENDED" and target_oid:
-                card = self.ctx.active_smart_notifs.get(target_oid) or next(
-                    (c for c in self.ctx.feed_cards if c.get("order_id") == target_oid), None
-                )
-                if card and card.get("recommended_bid"):
-                    driver_bid = int(card["recommended_bid"])
-                elif target_oid in self.orders_map:
-                    rec_p = _safe_float(self.orders_map[target_oid].get("recommended_price")) or _safe_float(
-                        self.orders_map[target_oid].get("passenger_price")
-                    )
-                    if rec_p is not None:
-                        driver_bid = int(round(rec_p))
 
             self.logger.log_driver(
                 sim_ts=sim_ts,
@@ -548,8 +607,15 @@ class VoiceCommandHandler:
                 driver_end_real_ts=cmd.driver_end_ts,
                 order_id=target_oid,
                 bid=driver_bid,
+                order_ids=target_oids,
             )
-            self._push_ui_event("driver", cmd.raw_text, "command", order_id=target_oid, bid=driver_bid)
+            self._push_ui_event(
+                "driver",
+                cmd.raw_text,
+                "command",
+                order_id=(target_oids[0] if target_oids else target_oid),
+                bid=driver_bid,
+            )
 
             if not cmd.is_valid:
                 reply = cmd.error_message or "Некорректное значение"
@@ -571,39 +637,22 @@ class VoiceCommandHandler:
         finally:
             self._current_driver_end_ts = None
 
-    def build_order_taken_reply(self, action_prefix: str, to_zone: str, queued: bool = False) -> str:
-        """Формирует сверхкороткую рекомендацию (5–7 слов) после получения заказа."""
-        if queued:
-            return f"{action_prefix}, в очередь"
-        st = self.engine.state
-        if st.shift_goal > 0 and st.earnings >= st.shift_goal and not st.goal_reached_announced:
-            st.goal_reached_announced = True
-            return f"{action_prefix}, цель выполнена, тихо"
-        tz = _norm_zone(to_zone)
-        demand = self.engine.get_zone_demand_level(tz, current_ts=self.ctx.current_sim_ts)
-        if tz and tz.isdigit() and demand is not None and demand >= 0.8:
-            return f"{action_prefix}, в {tz} спрос, тихо"
-        best_zone, _ = self.engine.recommend_best_zone(
-            current_zone=tz or self.engine.state.current_zone,
-            current_ts=self.ctx.current_sim_ts,
-        )
-        if best_zone and str(best_zone) != tz:
-            return f"{action_prefix}, далее {best_zone}, тихо"
-        return f"{action_prefix}, тихо"
-
     def _complete_order_take(
         self,
         oid: int,
         slot: Optional[int],
         order: dict,
         price: int,
-        verb: str,
         order_type: str,
         sim_ts: str,
         desc: str,
+        explicit_slot: bool = False,
     ) -> None:
-        was_quiet = self.engine.state.quiet
-        card = self.ctx.active_smart_notifs.get(oid) or next((c for c in self.ctx.feed_cards if c.get("order_id") == oid), None)
+        """
+        Фиксирует принятие заказа или отправку ставки.
+        Не включает тихий режим и не меняет ход проигрывания ленты/уведомлений.
+        """
+        card = self._get_card_for_order(oid)
         pickup_km = float(card.get("pickup_km", 0.0)) if card else 0.0
         trip_dist_num = _safe_float(order.get("trip_distance_m"))
         trip_km = round(trip_dist_num / 1000.0, 1) if trip_dist_num is not None else 0.0
@@ -614,20 +663,14 @@ class VoiceCommandHandler:
         self.engine.state.earnings += price
         self.engine.state.rides_count += 1
         self.engine.state.taken_orders.add(oid)
-        self.engine.state.last_ride_ts = self.ctx.current_sim_ts
+        self.engine.state.last_ride_ts = self.ctx.live_sim_ts()
         if dur_num > 0:
             self.engine.state.active_ride_s += dur_num
 
         has_in_progress = any(o.get("status") == "in_progress" for o in self.ctx.my_orders)
         status = "queued" if has_in_progress else "in_progress"
-        eta_ts = (self.ctx.current_sim_ts + pd.Timedelta(seconds=dur_num)) if (status == "in_progress" and dur_num > 0) else None
-        if status == "in_progress":
-            self.ctx.ride_end_sim_ts = eta_ts
-
         to_z = _norm_zone(order.get("to_zone", ""))
         from_z = _norm_zone(order.get("from_zone", ""))
-        if to_z and status == "in_progress":
-            self.engine.state.current_zone = to_z
 
         self.ctx.my_orders.append({
             "order_id": oid,
@@ -641,23 +684,28 @@ class VoiceCommandHandler:
             "taken_ts": sim_ts,
             "status": status,
             "type": order_type,
-            "_eta_end_ts": eta_ts,
+            "_eta_end_ts": None,
         })
 
         if self.ctx.best_missed_order and self.ctx.best_missed_order.get("order_id") == oid:
             self.ctx.best_missed_order = None
 
         self._close_order(oid)
-        prefix = f"№{slot} {verb} {price}" if slot is not None else f"{verb} {price}"
-        reply = self.build_order_taken_reply(prefix, to_z, queued=(status == "queued"))
-        self.engine.set_quiet(True)
+
+        if order_type == "accept":
+            reply = f"Взял заказ {slot}" if (explicit_slot and slot is not None) else "Взял"
+            log_bid = None
+        else:
+            reply = f"Ставлю {price} рублей"
+            log_bid = int(price)
+
         self._reply(
             sim_ts,
             reply,
+            action="info",
             order_id=oid,
-            bid=price,
-            desc=f"{desc}; статус={status}; тихий режим ВКЛ",
-            force_audio=not was_quiet,
+            bid=log_bid,
+            desc=f"{desc}; статус={status}",
         )
 
     def _take_accept_for_slot(self, slot: Optional[int], sim_ts: str) -> None:
@@ -670,8 +718,14 @@ class VoiceCommandHandler:
                 return
             price = int(round(pax_num))
             self._complete_order_take(
-                oid, resolved_slot, order, price, "беру", "accept", sim_ts,
+                oid,
+                resolved_slot,
+                order,
+                price,
+                "accept",
+                sim_ts,
                 desc=f"Выбран {pick_reason}",
+                explicit_slot=(slot is not None),
             )
         else:
             self._reply(sim_ts, "Заказ не найден" if slot else "Нет активного заказа", desc=pick_reason)
@@ -687,8 +741,14 @@ class VoiceCommandHandler:
         if oid and oid in self.orders_map:
             order = self.orders_map[oid]
             self._complete_order_take(
-                oid, resolved_slot, order, bid_val, "ставлю", "bid", sim_ts,
+                oid,
+                resolved_slot,
+                order,
+                bid_val,
+                "bid",
+                sim_ts,
                 desc=f"Ставка {bid_val} ₽ на {pick_reason}",
+                explicit_slot=(slot is not None),
             )
         else:
             self._reply(sim_ts, "Заказ не найден" if slot else "Нет активного заказа", desc=pick_reason)
@@ -711,7 +771,12 @@ class VoiceCommandHandler:
                 return
             bid_val = max(50, int(round(pax_num)) + delta)
             self._complete_order_take(
-                oid, resolved_slot, order, bid_val, "ставлю", "bid", sim_ts,
+                oid,
+                resolved_slot,
+                order,
+                bid_val,
+                "bid",
+                sim_ts,
                 desc=f"Ставка {delta:+d} ₽ ({bid_val} ₽) на {pick_reason}",
             )
         else:
@@ -721,9 +786,7 @@ class VoiceCommandHandler:
         oid, resolved_slot, pick_reason = self._resolve_target_order()
         if oid and oid in self.orders_map:
             order = self.orders_map[oid]
-            card = self.ctx.active_smart_notifs.get(oid) or next(
-                (c for c in self.ctx.feed_cards if c.get("order_id") == oid), None
-            )
+            card = self._get_card_for_order(oid)
             bid_val = None
             if card and card.get("recommended_bid"):
                 bid_val = int(card["recommended_bid"])
@@ -735,7 +798,12 @@ class VoiceCommandHandler:
                 self._reply(sim_ts, "Ошибка данных заказа", desc=f"Некорректная цена у #{oid}")
                 return
             self._complete_order_take(
-                oid, resolved_slot, order, bid_val, "ставлю", "bid", sim_ts,
+                oid,
+                resolved_slot,
+                order,
+                bid_val,
+                "bid",
+                sim_ts,
                 desc=f"Рекомендованная ставка {bid_val} ₽ на {pick_reason}",
             )
         else:
@@ -743,7 +811,6 @@ class VoiceCommandHandler:
 
     def _announce_selected_card(self, card: Dict[str, Any], sim_ts: str, desc: str) -> None:
         oid = int(card["order_id"])
-        slot = int(card.get("slot", 1))
         self.ctx.active_order_id = oid
         self.ctx.active_order_score = float(card.get("score_hourly", 0.0))
         self.ctx.active_recommended_bid = int(card.get("recommended_bid") or card.get("price", 0))
@@ -751,8 +818,15 @@ class VoiceCommandHandler:
         z_str = f"зона {to_z}, " if to_z and to_z != "other" else ("область, " if to_z == "other" else "")
         pickup_m = float(card.get("pickup_m") or (float(card.get("pickup_km", 0.0)) * 1000.0))
         pk_str = format_pickup_for_tts(pickup_m)
-        reply = f"№{slot}: {z_str}{card['price']} рублей, подача {pk_str}"
-        self._reply(sim_ts, reply, order_id=oid, bid=self.ctx.active_recommended_bid, desc=desc)
+        pax_price = int(card.get("price", 0))
+        rec_bid = int(card.get("recommended_bid") or pax_price)
+        if rec_bid > pax_price:
+            reply = f"{z_str}{pax_price} рублей, подача {pk_str}, ставь {rec_bid}"
+            log_bid: Optional[int] = rec_bid
+        else:
+            reply = f"{z_str}{pax_price} рублей, подача {pk_str}"
+            log_bid = None
+        self._reply(sim_ts, reply, action="info", order_id=oid, bid=log_bid, desc=desc)
 
     def _handle_select_order(self, cmd: DriverCommand, sim_ts: str) -> None:
         slot = int(cmd.value)
@@ -809,8 +883,8 @@ class VoiceCommandHandler:
         slot = int(best.get("slot", 1))
         tz = best.get("to_zone", "")
         z_str = f"зона {tz}, " if tz else ""
-        reply = f"Лучший №{slot}: {z_str}{best['price']} рублей, {best.get('score_hourly', 0)} в час"
-        self._reply(sim_ts, reply, order_id=int(best["order_id"]), bid=self.ctx.active_recommended_bid, desc="Лучший заказ в ленте")
+        reply = f"Лучший {slot}: {z_str}{best['price']} рублей, {best.get('score_hourly', 0)} в час"
+        self._reply(sim_ts, reply, action="info", order_id=int(best["order_id"]), bid=None, desc="Лучший заказ в ленте")
 
     def _handle_query_feed_count(self, cmd: DriverCommand, sim_ts: str) -> None:
         cards = self.get_ordered_visible_cards()
@@ -832,8 +906,14 @@ class VoiceCommandHandler:
         self.ctx.active_order_id = int(winner["order_id"])
         self.ctx.active_order_score = float(w_rate)
         self.ctx.active_recommended_bid = int(winner.get("recommended_bid") or winner.get("price", 0))
-        reply = f"Лучше №{w_slot}: {w_rate} против {l_rate} в час"
-        self._reply(sim_ts, reply, order_id=int(winner["order_id"]), desc=f"Сравнение №{s1} и №{s2}")
+        reply = f"Лучше {w_slot}: {w_rate} против {l_rate} в час"
+        self._reply(
+            sim_ts,
+            reply,
+            action="info",
+            order_ids=[int(c1["order_id"]), int(c2["order_id"])],
+            desc=f"Сравнение №{s1} и №{s2}",
+        )
 
     def _handle_compare_orders(self, cmd: DriverCommand, sim_ts: str) -> None:
         cards = self.get_ordered_visible_cards()
@@ -851,89 +931,140 @@ class VoiceCommandHandler:
             return
         self._compare_two_cards(c1, c2, sim_ts)
 
-    def _announce_next_profitable_after_skip(self, sim_ts: str) -> bool:
-        """Сразу озвучивает следующий выгодный неозвученный заказ на экране, если он есть."""
-        if self.engine.state.quiet:
-            return False
-
-        announced = self.engine.state.announced_orders
-        cards = self.get_ordered_visible_cards()
-        candidates = [c for c in cards if c.get("profitable") and int(c["order_id"]) not in announced]
-        if not candidates:
-            return False
-
-        best = max(candidates, key=lambda c: (float(c.get("score_hourly", 0.0)), int(c.get("price", 0))))
-        next_oid = int(best["order_id"])
-        pax_price = int(best.get("price", 0))
-        bid = int(best.get("recommended_bid") or pax_price)
-        pickup_m = float(best.get("pickup_m") or (float(best.get("pickup_km", 0.0)) * 1000.0))
-        pickup_phrase = format_pickup_for_tts(pickup_m)
-        to_zone = _norm_zone(best.get("to_zone", ""))
-        zone_prefix = "Область, " if to_zone == "other" else (f"Зона {to_zone}, " if to_zone else "")
-
-        if bid == pax_price:
-            phrase = f"{zone_prefix}{pax_price} рублей, подача {pickup_phrase}, бери"
-        else:
-            phrase = f"{zone_prefix}{pax_price} рублей, подача {pickup_phrase}, ставь {bid}"
-
-        self.engine.mark_announced(next_oid, self.ctx.current_sim_ts)
-        self.ctx.active_order_id = next_oid
-        self.ctx.active_order_score = float(best.get("score_hourly", 0.0))
-        self.ctx.active_recommended_bid = bid
-
-        self._reply(
-            sim_ts,
-            phrase,
-            action="recommend",
-            order_id=next_oid,
-            bid=bid,
-            desc=f"Следующий выгодный заказ #{next_oid} ({best.get('score_hourly', 0)} ₽/ч)",
-        )
-        return True
-
     def _handle_skip(self, cmd: DriverCommand, sim_ts: str) -> None:
         oid, _, pick_reason = self._resolve_target_order()
         if oid:
             self._close_order(oid)
-        if not self._announce_next_profitable_after_skip(sim_ts):
-            self._reply(sim_ts, "Пропускаю", order_id=oid, desc=f"Пропущен {pick_reason}")
+        self._reply(sim_ts, "Пропустил", action="info", order_id=oid, bid=None, desc=f"Пропущен {pick_reason}")
 
     def _handle_skip_slot(self, cmd: DriverCommand, sim_ts: str) -> None:
         slot = int(cmd.value)
         oid, _, pick_reason = self._resolve_target_order(slot=slot)
         if oid:
             self._close_order(oid)
-            self._reply(sim_ts, f"Пропустил заказ {slot}", order_id=oid, desc=f"Пропущен {pick_reason}")
+            self._reply(sim_ts, f"Пропустил заказ {slot}", action="info", order_id=oid, bid=None, desc=f"Пропущен {pick_reason}")
         else:
             self._reply(sim_ts, f"Заказа номер {slot} нет", desc=pick_reason)
 
     def _handle_repeat_order(self, cmd: DriverCommand, sim_ts: str) -> None:
         oid, slot, _ = self._resolve_target_order()
-        if not oid or oid not in self.orders_map:
+        if not oid:
             self._reply(sim_ts, "Активных заказов нет", desc="Повтор заказа")
             return
-        card = next((c for c in self.get_ordered_visible_cards() if int(c["order_id"]) == oid), None)
+        card = self._get_card_for_order(oid)
         if not card:
             self._reply(sim_ts, "Активных заказов нет", desc="Повтор заказа")
             return
-        self._announce_selected_card(card, sim_ts, desc=f"Повтор заказа №{slot} (#{oid})")
+        self._announce_selected_card(card, sim_ts, desc=f"Повтор заказа #{oid}")
+
+    def _handle_query_order_duration(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Время поездки")
+            return
+        dur_s = float(card.get("trip_duration_s", 0.0) or 0.0)
+        if dur_s <= 0:
+            self._reply(sim_ts, "Время поездки неизвестно", order_id=oid, desc="Время поездки")
+            return
+        mins = max(1, int(round(dur_s / 60.0)))
+        self._reply(sim_ts, f"Ехать {format_minutes_acc_for_tts(mins)}", order_id=oid, desc=f"Длительность #{oid}")
+
+    def _handle_query_order_distance(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Дистанция поездки")
+            return
+        dist_m = float(card.get("trip_distance_m") or (float(card.get("trip_km", 0.0)) * 1000.0))
+        if dist_m <= 0:
+            self._reply(sim_ts, "Расстояние поездки неизвестно", order_id=oid, desc="Дистанция поездки")
+            return
+        dist_str = format_pickup_for_tts(dist_m)
+        self._reply(sim_ts, f"Поездка {dist_str}", order_id=oid, desc=f"Дистанция #{oid}")
+
+    def _handle_query_order_pickup(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Подача заказа")
+            return
+        pickup_m = float(card.get("pickup_m") or (float(card.get("pickup_km", 0.0)) * 1000.0))
+        if pickup_m <= 0:
+            self._reply(sim_ts, "Расстояние подачи неизвестно", order_id=oid, desc="Подача заказа")
+            return
+        self._reply(sim_ts, f"Подача {format_pickup_for_tts(pickup_m)}", order_id=oid, desc=f"Подача #{oid}")
+
+    def _handle_query_order_route(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Маршрут заказа")
+            return
+        fz = _norm_zone(card.get("from_zone", ""))
+        tz = _norm_zone(card.get("to_zone", ""))
+        f_txt = "из области" if fz == "other" else (f"из зоны {fz}" if fz else "")
+        t_txt = "в область" if tz == "other" else (f"в зону {tz}" if tz else "")
+        if f_txt and t_txt:
+            reply = f"{f_txt.capitalize()} {t_txt}"
+        elif t_txt:
+            reply = f"Ехать {t_txt}"
+        elif f_txt:
+            reply = f"Подача {f_txt}"
+        else:
+            reply = "Зоны маршрута не указаны"
+        self._reply(sim_ts, reply, order_id=oid, desc=f"Маршрут #{oid}")
+
+    def _handle_query_order_price(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Цена заказа")
+            return
+        pax_price = int(card.get("price", 0))
+        rec_bid = int(card.get("recommended_bid") or pax_price)
+        if rec_bid > pax_price:
+            reply = f"Цена {pax_price} рублей, советую ставить {rec_bid}"
+            self._reply(sim_ts, reply, order_id=oid, bid=rec_bid, desc=f"Цена #{oid}")
+        else:
+            self._reply(sim_ts, f"Цена {pax_price} рублей", order_id=oid, bid=None, desc=f"Цена #{oid}")
+
+    def _handle_query_order_profitability(self, cmd: DriverCommand, sim_ts: str) -> None:
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
+        if not card:
+            self._reply(sim_ts, "Активных заказов нет", desc="Оценка выгодности")
+            return
+        rate = int(round(float(card.get("score_hourly", 0.0))))
+        if card.get("profitable", True):
+            reply = f"Выгодный, около {rate} рублей в час"
+        else:
+            reply = f"Невыгодный, около {rate} рублей в час"
+        self._reply(sim_ts, reply, order_id=oid, desc=f"Оценка #{oid}")
+
+    def _handle_query_current_zone(self, cmd: DriverCommand, sim_ts: str) -> None:
+        z = _norm_zone(self.engine.state.current_zone)
+        if z == "other":
+            self._reply(sim_ts, "Вы сейчас в области", desc="Текущая зона")
+        elif z:
+            self._reply(sim_ts, f"Вы сейчас в зоне {z}", desc="Текущая зона")
+        else:
+            self._reply(sim_ts, "Текущая зона пока неизвестна", desc="Текущая зона")
 
     def _handle_query_bid(self, cmd: DriverCommand, sim_ts: str) -> None:
-        oid, slot, _ = self._resolve_target_order()
-        if not oid or oid not in self.orders_map:
-            self._reply(sim_ts, "Активных заказов нет", desc="Запрос ставки")
-            return
-        card = next((c for c in self.get_ordered_visible_cards() if int(c["order_id"]) == oid), None)
+        oid, _, _ = self._resolve_target_order()
+        card = self._get_card_for_order(oid) if oid else None
         if not card:
             self._reply(sim_ts, "Активных заказов нет", desc="Запрос ставки")
             return
         pax_price = int(card.get("price", 0))
         rec_bid = int(card.get("recommended_bid") or pax_price)
         if rec_bid > pax_price:
-            reply = f"На №{slot} советую ставить {rec_bid}"
+            reply = f"Советую ставить {rec_bid} рублей"
+            self._reply(sim_ts, reply, order_id=oid, bid=rec_bid, desc=f"Подсказка ставки для #{oid}")
         else:
-            reply = f"№{slot} бери за {pax_price} рублей"
-        self._reply(sim_ts, reply, order_id=oid, bid=rec_bid, desc=f"Подсказка ставки для #{oid}")
+            reply = f"Бери за {pax_price} рублей"
+            self._reply(sim_ts, reply, order_id=oid, bid=None, desc=f"Подсказка ставки для #{oid}")
 
     def _handle_query_my_orders(self, cmd: DriverCommand, sim_ts: str) -> None:
         active_list = self._get_active_my_orders()
@@ -986,15 +1117,19 @@ class VoiceCommandHandler:
         parts: List[str] = []
         val = cmd.value if isinstance(cmd.value, dict) else {}
         if "min_price" in val:
-            parts.append(f"от {val['min_price']}")
+            parts.append(f"от {val['min_price']} рублей")
         if "min_hourly" in val:
             parts.append(f"{val['min_hourly']} в час")
         if "max_pickup_km" in val:
-            parts.append(f"подача до {val['max_pickup_km']:g} км")
+            parts.append(f"подача до {format_pickup_for_tts(float(val['max_pickup_km']) * 1000.0)}")
         if "min_trip_km" in val:
-            parts.append(f"поездка от {val['min_trip_km']:g} км")
+            parts.append(f"поездка от {format_pickup_for_tts(float(val['min_trip_km']) * 1000.0)}")
         if "max_trip_km" in val:
-            parts.append(f"поездка до {val['max_trip_km']:g} км")
+            parts.append(f"поездка до {format_pickup_for_tts(float(val['max_trip_km']) * 1000.0)}")
+        if "min_trip_min" in val:
+            parts.append(f"от {int(val['min_trip_min'])} минут")
+        if "max_trip_min" in val:
+            parts.append(f"до {int(val['max_trip_min'])} минут")
         if "target_zone" in val:
             parts.append(f"в зону {val['target_zone']}")
         if val.get("excluded_zones"):
@@ -1025,6 +1160,30 @@ class VoiceCommandHandler:
     def _handle_set_max_trip_km(self, cmd: DriverCommand, sim_ts: str) -> None:
         dist_str = format_pickup_for_tts(float(cmd.value) * 1000.0)
         self._reply(sim_ts, f"Поездка до {dist_str}", desc=f"max_trip_km={self.engine.state.max_trip_km} км")
+
+    def _handle_set_min_trip_min(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Поездки от {int(cmd.value)} минут", desc=f"min_trip_min={self.engine.state.min_trip_min} мин")
+
+    def _handle_set_max_trip_min(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Поездки до {int(cmd.value)} минут", desc=f"max_trip_min={self.engine.state.max_trip_min} мин")
+
+    def _handle_short_trips_only(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Только короткие, до {int(self.engine.SHORT_TRIP_MAX_KM)} километров", desc="Только короткие поездки")
+
+    def _handle_no_short_trips(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Короткие скрыты, от {int(self.engine.NO_SHORT_TRIP_MIN_KM)} километров", desc="Без коротких поездок")
+
+    def _handle_no_long_trips(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Длинные скрыты, до {int(self.engine.NO_LONG_TRIP_MAX_KM)} километров", desc="Без длинных поездок")
+
+    def _handle_long_trips_only(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, f"Только длинные, от {int(self.engine.LONG_TRIP_MIN_KM)} километров", desc="Только длинные поездки")
+
+    def _handle_undo_last_filter(self, cmd: DriverCommand, sim_ts: str) -> None:
+        if self.engine.undo_last_filter():
+            self._reply(sim_ts, "Последнее условие отменено", desc="Откат последнего фильтра")
+        else:
+            self._reply(sim_ts, "Активных условий нет", desc="История фильтров пуста")
 
     def _handle_set_target_zone(self, cmd: DriverCommand, sim_ts: str) -> None:
         self._reply(sim_ts, f"Ищу заказы в зону {cmd.value}", desc=f"target_zone={self.engine.state.target_zone}")
@@ -1062,13 +1221,13 @@ class VoiceCommandHandler:
         self._reply(sim_ts, "Порог в час сброшен", desc="min_hourly=0")
 
     def _handle_reset_trip_filter(self, cmd: DriverCommand, sim_ts: str) -> None:
-        self._reply(sim_ts, "Фильтр длины поездки сброшен", desc="min/max_trip_km=0")
+        self._reply(sim_ts, "Фильтр поездки сброшен", desc="trip_km/trip_min=0")
 
     def _handle_reset_zones_filter(self, cmd: DriverCommand, sim_ts: str) -> None:
         self._reply(sim_ts, "Все зоны возвращены", desc="excluded_zones=[]")
 
     def _handle_reset_filters(self, cmd: DriverCommand, sim_ts: str) -> None:
-        self._reply(sim_ts, "Все фильтры сброшены", desc="Сброшены все фильтры")
+        self._reply(sim_ts, "Все фильтры сброшены", desc="Сброшены все фильтры и тихий режим")
 
     def _handle_query_filters(self, cmd: DriverCommand, sim_ts: str) -> None:
         st = self.engine.state
@@ -1078,21 +1237,27 @@ class VoiceCommandHandler:
         if st.min_hourly > 0:
             parts.append(f"{st.min_hourly} в час")
         if st.max_pickup_km < 30.0:
-            parts.append(f"подача до {st.max_pickup_km:g} км")
+            parts.append(f"подача до {format_pickup_for_tts(st.max_pickup_km * 1000.0)}")
         if st.min_trip_km > 0:
-            parts.append(f"путь от {st.min_trip_km:g} км")
+            parts.append(f"путь от {format_pickup_for_tts(st.min_trip_km * 1000.0)}")
         if st.max_trip_km > 0:
-            parts.append(f"путь до {st.max_trip_km:g} км")
+            parts.append(f"путь до {format_pickup_for_tts(st.max_trip_km * 1000.0)}")
+        if st.min_trip_min > 0:
+            parts.append(f"от {int(st.min_trip_min)} минут")
+        if st.max_trip_min > 0:
+            parts.append(f"до {int(st.max_trip_min)} минут")
         if st.target_zone:
             parts.append(f"в зону {st.target_zone}")
         if st.exclude_outside_city:
             parts.append("без области")
         if st.excluded_zones:
             parts.append(f"скрыто зон {len(st.excluded_zones)}")
+        if st.quiet:
+            parts.append("тихий режим")
         if parts:
             reply = "Фильтры: " + ", ".join(parts[:3])
         else:
-            reply = f"Фильтров нет, скрыто {len(self.ctx.hidden_orders)}"
+            reply = "Фильтры не заданы"
         self._reply(sim_ts, reply, desc="Запрос активных фильтров")
 
     def _handle_set_goal(self, cmd: DriverCommand, sim_ts: str) -> None:
@@ -1132,7 +1297,7 @@ class VoiceCommandHandler:
 
     def _handle_query_zone_info(self, cmd: DriverCommand, sim_ts: str) -> None:
         z = _norm_zone(cmd.value)
-        demand = self.engine.get_zone_demand_level(z, current_ts=self.ctx.current_sim_ts)
+        demand = self.engine.get_zone_demand_level(z, current_ts=self.ctx.live_sim_ts())
         if demand is None:
             reply = f"Данных по зоне {z} нет"
         elif demand >= 1.2:
@@ -1155,23 +1320,15 @@ class VoiceCommandHandler:
         self._reply(sim_ts, reply, desc=f"sim_control={action}")
 
     def _handle_passenger_in(self, cmd: DriverCommand, sim_ts: str) -> None:
-        if hasattr(self.tts, "stop"):
-            self.tts.stop()
-        self._reply(sim_ts, "Тихий режим включён", desc="Звук отключён", force_audio=False)
+        self._reply(sim_ts, "Понял, молчу", desc="Тихий режим включён", force_audio=True)
 
     def _handle_passenger_out(self, cmd: DriverCommand, sim_ts: str) -> None:
-        active_list = self._get_active_my_orders()
-        if active_list:
-            self.complete_my_order(sim_ts=sim_ts)
-            return
         self.ctx.ride_end_sim_ts = None
-        self._reply(sim_ts, "Снова на линии", desc="Тихий режим выключен")
+        self._reply(sim_ts, "Снова озвучиваю заказы", desc="Тихий режим выключен", force_audio=True)
 
     def _handle_take_break(self, cmd: DriverCommand, sim_ts: str) -> None:
         self.ctx.ride_end_sim_ts = None
-        if hasattr(self.tts, "stop"):
-            self.tts.stop()
-        self._reply(sim_ts, "Отдыхайте, тихий режим", desc="Пауза на отдых", force_audio=False)
+        self._reply(sim_ts, "Понял, тихий режим", desc="Пауза на отдых", force_audio=True)
 
     def _handle_end_shift(self, cmd: DriverCommand, sim_ts: str) -> None:
         summary = self.build_shift_summary()
@@ -1187,7 +1344,7 @@ class VoiceCommandHandler:
         cur_z = _norm_zone(self.engine.state.current_zone)
         best_zone, dist_km = self.engine.recommend_best_zone(
             cur_z,
-            current_ts=self.ctx.current_sim_ts,
+            current_ts=self.ctx.live_sim_ts(),
         )
         if best_zone and cur_z and str(best_zone) == cur_z:
             reply = f"В вашей зоне {best_zone} высокий спрос"
@@ -1197,14 +1354,14 @@ class VoiceCommandHandler:
         elif best_zone:
             reply = f"Высокий спрос в зоне {best_zone}"
         else:
-            reply = "Больше заказов сейчас в центре"
+            reply = "Лучше остаться в текущей зоне"
         self._reply(sim_ts, reply, desc="Подсказка по спросу")
 
     def _handle_query_stats(self, cmd: DriverCommand, sim_ts: str) -> None:
         summary = self.build_shift_summary()
         self._reply(
             sim_ts,
-            f"На линии {summary['shift_minutes']} мин, поездок {summary['rides_count']}",
+            f"На линии {format_minutes_for_tts(summary['shift_minutes'])}, поездок {summary['rides_count']}",
             desc="Статистика смены",
         )
 
@@ -1215,15 +1372,6 @@ class VoiceCommandHandler:
         if order_id is not None:
             return next((o for o in active_list if int(o["order_id"]) == int(order_id)), None)
         return next((o for o in active_list if o.get("status") == "in_progress"), active_list[0])
-
-    @staticmethod
-    def _format_minutes_ru(minutes: int) -> str:
-        m = int(minutes)
-        if m % 10 == 1 and m % 100 != 11:
-            return f"{m} минуту"
-        if m % 10 in (2, 3, 4) and m % 100 not in (12, 13, 14):
-            return f"{m} минуты"
-        return f"{m} минут"
 
     def call_passenger(self, order_id: Optional[int] = None, sim_ts: Optional[str] = None) -> Tuple[bool, str]:
         """Инициирует звонок пассажиру по активному заказу."""
@@ -1340,7 +1488,7 @@ class VoiceCommandHandler:
 
     def _handle_msg_eta(self, cmd: DriverCommand, sim_ts: str) -> None:
         mins = int(cmd.value)
-        eta_str = self._format_minutes_ru(mins)
+        eta_str = format_minutes_acc_for_tts(mins)
         self.message_passenger(f"Буду через {eta_str}", sim_ts=sim_ts, short_label=f"буду через {eta_str}")
 
     def _handle_msg_text(self, cmd: DriverCommand, sim_ts: str) -> None:
@@ -1359,4 +1507,4 @@ class VoiceCommandHandler:
         )
 
     def _handle_help(self, cmd: DriverCommand, sim_ts: str) -> None:
-        self._reply(sim_ts, "Выбор заказа, ставки, фильтры, цель, связь с пассажиром", desc="Справка по командам")
+        self._reply(sim_ts, "Выбор заказа, ставки, фильтры, заработок, связь с пассажиром", desc="Справка по командам")

@@ -446,7 +446,15 @@
       lastStateHash = stateHash;
 
       isPaused = !!data.paused;
-      document.getElementById('pauseBtn').textContent = isPaused ? '▶' : '⏸';
+      const controlsAllowed = !!data.allow_sim_controls;
+      const pauseBtn = document.getElementById('pauseBtn');
+      const speedSel = document.getElementById('speedSelect');
+      pauseBtn.style.display = controlsAllowed ? '' : 'none';
+      pauseBtn.textContent = isPaused ? '▶' : '⏸';
+      if (speedSel) {
+        speedSel.disabled = !controlsAllowed;
+        speedSel.value = String(data.playback_speed || 1);
+      }
       document.getElementById('simTime').textContent =
         (data.sim_ts ? data.sim_ts.slice(11) : '--:--') + (isPaused ? ' ⏸' : '');
       document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
@@ -480,6 +488,8 @@
       if (data.state.max_pickup_km && data.state.max_pickup_km < 30) f.push(`подача ≤ ${data.state.max_pickup_km} км`);
       if (data.state.min_trip_km) f.push(`путь ≥ ${data.state.min_trip_km} км`);
       if (data.state.max_trip_km) f.push(`путь ≤ ${data.state.max_trip_km} км`);
+      if (data.state.min_trip_min) f.push(`время ≥ ${data.state.min_trip_min} мин`);
+      if (data.state.max_trip_min) f.push(`время ≤ ${data.state.max_trip_min} мин`);
       if (data.state.target_zone) f.push(`домой: з.${data.state.target_zone}`);
       if (data.state.exclude_outside_city) f.push('без области');
       if (data.state.excluded_zones.length) f.push(`кроме зон: ${data.state.excluded_zones.join(', ')}`);

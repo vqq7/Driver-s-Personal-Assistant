@@ -76,6 +76,12 @@ class CommandValidator:
                 cmd.error_code = "TRIP_DIST_OUT_OF_RANGE"
                 cmd.error_message = "Длина поездки от 500 метров до 100 километров"
 
+        elif cmd.intent in ("SET_MIN_TRIP_MIN", "SET_MAX_TRIP_MIN"):
+            if not isinstance(val, (int, float)) or not (rules.min_trip_min_bound <= val <= rules.max_trip_min_bound):
+                cmd.is_valid = False
+                cmd.error_code = "TRIP_TIME_OUT_OF_RANGE"
+                cmd.error_message = f"Время поездки от {rules.min_trip_min_bound} до {rules.max_trip_min_bound} минут"
+
         elif cmd.intent == "SET_GOAL":
             if not isinstance(val, (int, float)) or not (rules.min_goal_rub <= val <= rules.max_goal_rub):
                 cmd.is_valid = False
@@ -143,6 +149,12 @@ class CommandValidator:
                     cmd.error_code = "TRIP_DIST_OUT_OF_RANGE"
                     cmd.error_message = "Длина поездки от 500 метров до 100 километров"
                     return cmd
+            for tm in ("min_trip_min", "max_trip_min"):
+                if tm in val and not (rules.min_trip_min_bound <= val[tm] <= rules.max_trip_min_bound):
+                    cmd.is_valid = False
+                    cmd.error_code = "TRIP_TIME_OUT_OF_RANGE"
+                    cmd.error_message = f"Время поездки от {rules.min_trip_min_bound} до {rules.max_trip_min_bound} минут"
+                    return cmd
             if "target_zone" in val:
                 tz = val["target_zone"]
                 if not (isinstance(tz, int) and rules.min_zone_id <= tz <= rules.max_zone_id and (rules.valid_zones is None or tz in rules.valid_zones)):
@@ -174,10 +186,13 @@ class CommandValidator:
 class FuzzyCommandParser:
     """Парсер команд на основе процента схожести (0-100%) с поддержкой фильтров и связок команд."""
 
-    UNIT_PATTERN = r"(?:километр\w*|км\b|метр\w*|м\b|рубл\w*|руб\b|р\b)"
+    UNIT_PATTERN = r"(?:километр\w*|км\b|метр\w*|м\b|рубл\w*|руб\b|р\b|минут\w*|мин\b)"
     DIST_UNITS = ("км", "километр", "м", "метр")
     RUB_UNITS = ("руб", "р")
+    TIME_UNITS = ("мин", "минут")
     DIST_INTENTS = {"SET_MAX_DIST", "SET_MIN_TRIP_KM", "SET_MAX_TRIP_KM"}
+    TIME_INTENTS = {"SET_MAX_TRIP_MIN", "SET_MIN_TRIP_MIN", "MSG_PASSENGER_ETA"}
+    SIM_INTENTS = {"SIM_PAUSE", "SIM_RESUME", "SIM_SPEED_UP", "SIM_SPEED_DOWN", "SIM_RESTART"}
     SLOT_INTENTS = {
         "SELECT_ORDER", "ACCEPT_SLOT", "SKIP_SLOT",
         "COMPLETE_ORDER_SLOT", "CANCEL_ORDER_SLOT", "SWITCH_MY_ORDER",
@@ -185,19 +200,21 @@ class FuzzyCommandParser:
     ZONE_INTENTS = {"EXCLUDE_ZONE", "UNEXCLUDE_ZONE", "SELECT_ORDER_ZONE", "SET_TARGET_ZONE", "QUERY_ZONE_INFO"}
     FILTER_INTENTS = {
         "SET_MIN_PRICE", "SET_MAX_DIST", "SET_MIN_HOURLY",
-        "SET_MIN_TRIP_KM", "SET_MAX_TRIP_KM", "SET_TARGET_ZONE",
-        "EXCLUDE_ZONE", "UNEXCLUDE_ZONE",
+        "SET_MIN_TRIP_KM", "SET_MAX_TRIP_KM",
+        "SET_MIN_TRIP_MIN", "SET_MAX_TRIP_MIN",
+        "SET_TARGET_ZONE", "EXCLUDE_ZONE", "UNEXCLUDE_ZONE",
         "EXCLUDE_OUTSIDE_CITY", "ALLOW_OUTSIDE_CITY",
+        "SHORT_TRIPS_ONLY", "NO_SHORT_TRIPS", "NO_LONG_TRIPS", "LONG_TRIPS_ONLY",
     }
 
     CONNECTOR_SPLIT_RE = re.compile(
         r"\s+(?:а\s+потом|а\s+затем|а\s+также|и\s+потом|и\s+затем|потом|затем|и|а)\s+|\s*,\s*"
     )
     CLAUSE_BOUNDARY_RE = re.compile(
-        r"(?<!подача)(?<!поездка)(?<!маршрут)(?<!короткие)(?<!дорога)(?<!длина)(?<!повысь)(?<!подними)"
+        r"(?<!подача)(?<!поездка)(?<!поездки)(?<!маршрут)(?<!короткие)(?<!длинные)(?<!дорога)(?<!длина)(?<!повысь)(?<!подними)(?<!заказы)(?<!предлагай)(?<!озвучивай)"
         r"\s+(?=(?:не\s+дальше|не\s+далее|подача\b|радиус\b|ближе\b|в\s+пределах|до\s+\d|"
         r"только\s+от|минимум\b|минималка\b|не\s+дешевле|не\s+меньше|цена\s+от|доходность\b|"
-        r"поездка\b|маршрут\b|короткие\b|длинные\b|не\s+длиннее|не\s+короче|"
+        r"поездка\b|поездки\b|маршрут\b|не\s+длиннее|не\s+короче|не\s+дольше|"
         r"домой\s+в|только\s+в\s+зону|целевая\s+зона|"
         r"в\s+область|без\s+области|без\s+пригорода|только\s+по\s+городу|верни\s+область|"
         r"исключи\b|убери\s+зону|кроме\s+зоны|без\s+зоны|без\s+\d+\s+зоны|верни\s+зону|"
@@ -239,12 +256,18 @@ class FuzzyCommandParser:
     )
 
     @classmethod
+    def _is_time_unit(cls, unit: str) -> bool:
+        return bool(unit) and unit.startswith("мин")
+
+    @classmethod
     def _is_dist_unit(cls, unit: str) -> bool:
-        return bool(unit) and any(unit.startswith(p) for p in cls.DIST_UNITS)
+        if not unit or cls._is_time_unit(unit):
+            return False
+        return unit == "м" or unit.startswith(("км", "километр", "метр"))
 
     @classmethod
     def _is_rub_unit(cls, unit: str) -> bool:
-        return bool(unit) and any(unit.startswith(p) for p in cls.RUB_UNITS)
+        return bool(unit) and (unit == "р" or unit.startswith("руб"))
 
     @classmethod
     def _extract_number_and_template(cls, text: str) -> Tuple[Optional[float], str, str]:
@@ -349,6 +372,7 @@ class FuzzyCommandParser:
         stt_latency_ms: float,
         min_similarity: float,
         rules: ValidationRules,
+        allow_sim_controls: bool = False,
     ) -> DriverCommand:
         free_msg = cls._try_parse_free_message(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
         if free_msg is not None:
@@ -393,14 +417,40 @@ class FuzzyCommandParser:
 
         templates_pool = NUMERIC_TEMPLATES if num_val is not None else TEXT_TEMPLATES
         has_hourly_hint = "в час" in phrase_template or "доходност" in phrase_template
+        has_zone_word = bool(re.search(r"\b(?:зон\w*|район\w*)\b", phrase_template))
+        has_price_word = bool(
+            re.search(r"\b(?:дешевл\w*|дорож\w*|цен\w*|порог\w*|минимал\w*|став\w*|торг\w*|попрос\w*)\b", phrase_template)
+        ) or cls._is_rub_unit(unit)
+        has_trip_word = bool(re.search(r"\b(?:поездк\w*|маршрут\w*|дорог\w*|длин\w*|коротк\w*)\b", phrase_template))
+        has_pickup_word = bool(re.search(r"\b(?:подач\w*|радиус\w*)\b", phrase_template))
 
         for intent, candidates in templates_pool.items():
+            if not allow_sim_controls and intent in cls.SIM_INTENTS:
+                continue
+
             if num_val is not None:
+                if cls._is_time_unit(unit):
+                    if intent not in cls.TIME_INTENTS:
+                        continue
+                else:
+                    if intent in ("SET_MAX_TRIP_MIN", "SET_MIN_TRIP_MIN"):
+                        continue
+
                 if cls._is_dist_unit(unit) and intent not in cls.DIST_INTENTS:
                     continue
-                if cls._is_rub_unit(unit) and (intent in cls.DIST_INTENTS or intent in cls.ZONE_INTENTS or intent in cls.SLOT_INTENTS):
+                if cls._is_rub_unit(unit) and (
+                    intent in cls.DIST_INTENTS or intent in cls.TIME_INTENTS or intent in cls.ZONE_INTENTS or intent in cls.SLOT_INTENTS
+                ):
                     continue
                 if has_hourly_hint and intent == "SET_MIN_PRICE":
+                    continue
+                if has_zone_word and intent in ("SET_MIN_PRICE", "SET_MIN_HOURLY", "BID", "BID_DELTA", "BID_DECREASE"):
+                    continue
+                if has_price_word and (intent in cls.ZONE_INTENTS or intent in cls.SLOT_INTENTS or intent in cls.DIST_INTENTS):
+                    continue
+                if has_pickup_word and intent in ("SET_MAX_TRIP_KM", "SET_MIN_TRIP_KM"):
+                    continue
+                if has_trip_word and not has_pickup_word and intent == "SET_MAX_DIST":
                     continue
                 if intent in cls.SLOT_INTENTS and (num_val > 30 or not float(num_val).is_integer()):
                     continue
@@ -477,6 +527,18 @@ class FuzzyCommandParser:
                 filters["min_trip_km"] = sub.value
             elif sub.intent == "SET_MAX_TRIP_KM":
                 filters["max_trip_km"] = sub.value
+            elif sub.intent == "SET_MIN_TRIP_MIN":
+                filters["min_trip_min"] = sub.value
+            elif sub.intent == "SET_MAX_TRIP_MIN":
+                filters["max_trip_min"] = sub.value
+            elif sub.intent == "SHORT_TRIPS_ONLY":
+                filters["max_trip_km"] = 5.0
+            elif sub.intent == "NO_SHORT_TRIPS":
+                filters["min_trip_km"] = 3.0
+            elif sub.intent == "NO_LONG_TRIPS":
+                filters["max_trip_km"] = 10.0
+            elif sub.intent == "LONG_TRIPS_ONLY":
+                filters["min_trip_km"] = 8.0
             elif sub.intent == "SET_TARGET_ZONE" and isinstance(sub.value, int):
                 filters["target_zone"] = sub.value
             elif sub.intent == "EXCLUDE_ZONE" and isinstance(sub.value, int):
@@ -515,6 +577,7 @@ class FuzzyCommandParser:
         stt_latency_ms: float,
         min_similarity: float,
         rules: ValidationRules,
+        allow_sim_controls: bool = False,
     ) -> Optional[DriverCommand]:
         """Разбирает составные фильтры и произвольные связки команд (COMMAND_CHAIN)."""
         parts = cls._split_clauses(clean_text)
@@ -523,7 +586,15 @@ class FuzzyCommandParser:
 
         sub_cmds: List[DriverCommand] = []
         for part in parts:
-            sub = cls._parse_single(part, part, driver_end_ts, stt_latency_ms, min_similarity, rules)
+            sub = cls._parse_single(
+                part,
+                part,
+                driver_end_ts,
+                stt_latency_ms,
+                min_similarity,
+                rules,
+                allow_sim_controls=allow_sim_controls,
+            )
             if sub.intent == "UNKNOWN":
                 return None
             sub_cmds.append(sub)
@@ -557,27 +628,43 @@ class FuzzyCommandParser:
         stt_latency_ms: float,
         min_similarity: float = 75.0,
         rules: Optional[ValidationRules] = None,
+        allow_sim_controls: bool = False,
     ) -> DriverCommand:
         if rules is None:
             rules = ValidationRules()
 
-        # Свободное сообщение пассажиру целиком сохраняет союзы внутри текста (кроме явного перехода к звонку/действию)
         if not re.search(r"\s+(?:и|потом|затем)\s+(?:позвони|набери|сбрось|положи|заверши|отмени)\b", clean_text, re.IGNORECASE):
             free_msg = cls._try_parse_free_message(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
             if free_msg is not None:
                 return free_msg
 
-        # Двухчисловые атомарные команды ("сравни 1 и 2", "на 2 ставь 540") проверяются до разбиения по союзам
         two_num = cls._try_parse_two_number_command(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
         if two_num is not None:
             return two_num
 
+        # Сначала пробуем разобрать цельную фразу; если точное совпадение (от 90%) — не дробим по союзам
+        single_direct = cls._parse_single(
+            clean_text,
+            raw_text,
+            driver_end_ts,
+            stt_latency_ms,
+            min_similarity,
+            rules,
+            allow_sim_controls=allow_sim_controls,
+        )
+        if single_direct.intent != "UNKNOWN" and single_direct.confidence >= 90.0:
+            return single_direct
+
         compound = cls._try_parse_compound(
-            clean_text, raw_text, driver_end_ts, stt_latency_ms, min_similarity, rules
+            clean_text,
+            raw_text,
+            driver_end_ts,
+            stt_latency_ms,
+            min_similarity,
+            rules,
+            allow_sim_controls=allow_sim_controls,
         )
         if compound is not None:
             return compound
 
-        return cls._parse_single(
-            clean_text, raw_text, driver_end_ts, stt_latency_ms, min_similarity, rules
-        )
+        return single_direct

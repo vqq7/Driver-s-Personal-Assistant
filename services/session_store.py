@@ -8,8 +8,9 @@ from engine.decision import _norm_zone, _safe_float
 
 class ShiftSessionStore:
     """
-    Загружает базу данных смен из папки CSV и позволяет выбирать,
-    искать и проигрывать отдельные сессии водителей по shift_id.
+    Загружает базу данных смен из папки CSV (включая формат final_shift без shifts.csv
+    и без закрытых колонок reaction_ts/status/final_price/cancel_ts) и позволяет
+    выбирать и проигрывать отдельные сессии водителей по shift_id.
     """
 
     LARGE_FILE_BYTES = 45 * 1024 * 1024
@@ -33,6 +34,15 @@ class ShiftSessionStore:
         self._sessions_by_id: Dict[int, Dict[str, Any]] = {}
 
         self._index_sessions()
+
+    @staticmethod
+    def _read_ts_csv(path: str, ts_col: str, default_cols: List[str]) -> pd.DataFrame:
+        if not os.path.exists(path):
+            return pd.DataFrame(columns=default_cols)
+        df = pd.read_csv(path, low_memory=False)
+        if ts_col in df.columns:
+            df[ts_col] = pd.to_datetime(df[ts_col], errors="coerce")
+        return df
 
     def _index_sessions(self) -> None:
         shifts_meta: Dict[int, Dict[str, Any]] = {}
@@ -77,15 +87,15 @@ class ShiftSessionStore:
             else:
                 self._all_orders_map = {}
 
-            self._all_feed_df = (
-                pd.read_csv(self._feed_path, parse_dates=["ts"], low_memory=False)
-                if os.path.exists(self._feed_path)
-                else pd.DataFrame(columns=["shift_id", "driver_id", "ts", "driver_zone", "order_ids", "pickup_m"])
+            self._all_feed_df = self._read_ts_csv(
+                self._feed_path,
+                "ts",
+                ["shift_id", "driver_id", "ts", "driver_zone", "order_ids", "pickup_m"],
             )
-            self._all_notif_df = (
-                pd.read_csv(self._notif_path, parse_dates=["sent_ts"], low_memory=False)
-                if os.path.exists(self._notif_path)
-                else pd.DataFrame(columns=["shift_id", "driver_id", "sent_ts", "driver_zone", "order_id", "pickup_m"])
+            self._all_notif_df = self._read_ts_csv(
+                self._notif_path,
+                "sent_ts",
+                ["shift_id", "driver_id", "sent_ts", "driver_zone", "order_id", "pickup_m"],
             )
             self._build_sessions_from_frames(self._all_feed_df, self._all_notif_df, shifts_meta)
         elif shifts_meta:
@@ -182,14 +192,16 @@ class ShiftSessionStore:
                 chunksize=200_000,
                 low_memory=False,
             ):
+                if "shift_id" not in chunk.columns:
+                    break
                 chunk["ts"] = pd.to_datetime(chunk["ts"], errors="coerce")
                 for sid_raw, grp in chunk.dropna(subset=["shift_id"]).groupby("shift_id", sort=False):
                     sid = int(float(sid_raw))
                     ts_vals = grp["ts"].dropna()
                     tmin = pd.Timestamp(ts_vals.min()) if len(ts_vals) > 0 else None
                     tmax = pd.Timestamp(ts_vals.max()) if len(ts_vals) > 0 else None
-                    did = int(float(grp["driver_id"].dropna().iloc[0])) if len(grp["driver_id"].dropna()) > 0 else None
-                    zone = _norm_zone(grp["driver_zone"].dropna().iloc[0]) if "driver_zone" in grp and len(grp["driver_zone"].dropna()) > 0 else ""
+                    did = int(float(grp["driver_id"].dropna().iloc[0])) if ("driver_id" in grp and len(grp["driver_id"].dropna()) > 0) else None
+                    zone = _norm_zone(grp["driver_zone"].dropna().iloc[0]) if ("driver_zone" in grp and len(grp["driver_zone"].dropna()) > 0) else ""
                     if sid not in agg:
                         agg[sid] = {"shift_id": sid, "driver_id": did, "tmin": tmin, "tmax": tmax, "events_count": len(grp), "zone": zone}
                     else:
@@ -272,10 +284,11 @@ class ShiftSessionStore:
             orders_map = dict(self._all_orders_map or {})
             return feed_df, notif_df, orders_map, meta
 
-        # Потоковая выборка одной смены из крупной базы данных
         feed_parts: List[pd.DataFrame] = []
         if os.path.exists(self._feed_path):
-            for chunk in pd.read_csv(self._feed_path, parse_dates=["ts"], chunksize=200_000, low_memory=False):
+            for chunk in pd.read_csv(self._feed_path, chunksize=200_000, low_memory=False):
+                if "ts" in chunk.columns:
+                    chunk["ts"] = pd.to_datetime(chunk["ts"], errors="coerce")
                 if target_sid is not None and "shift_id" in chunk.columns:
                     sub = chunk[pd.to_numeric(chunk["shift_id"], errors="coerce") == target_sid]
                     if len(sub) > 0:
@@ -286,7 +299,9 @@ class ShiftSessionStore:
 
         notif_parts: List[pd.DataFrame] = []
         if os.path.exists(self._notif_path):
-            for chunk in pd.read_csv(self._notif_path, parse_dates=["sent_ts"], chunksize=200_000, low_memory=False):
+            for chunk in pd.read_csv(self._notif_path, chunksize=200_000, low_memory=False):
+                if "sent_ts" in chunk.columns:
+                    chunk["sent_ts"] = pd.to_datetime(chunk["sent_ts"], errors="coerce")
                 if target_sid is not None and "shift_id" in chunk.columns:
                     sub = chunk[pd.to_numeric(chunk["shift_id"], errors="coerce") == target_sid]
                     if len(sub) > 0:
@@ -301,7 +316,9 @@ class ShiftSessionStore:
                 for tok in str(raw).split(";"):
                     tok = tok.strip()
                     if tok and tok.lower() != "nan":
-                        needed_oids.add(int(float(tok)))
+                        num = _safe_float(tok)
+                        if num is not None:
+                            needed_oids.add(int(num))
         if "order_id" in notif_df.columns:
             for val in notif_df["order_id"].dropna():
                 num = _safe_float(val)
