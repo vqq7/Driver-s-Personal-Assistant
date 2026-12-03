@@ -91,11 +91,14 @@ class RussianNumberNormalizer:
     def normalize(cls, text: str) -> str:
         text = text.lower().strip()
         text = re.sub(r"\bполкилометр\w*\b", "0.5 км", text)
+        text = re.sub(r"\bполчас\w*\b", "30 минут", text)
+        text = re.sub(r"\bчетверт\w*\s+час\w*\b", "15 минут", text)
+        text = re.sub(r"\bполсотн\w*\b", "50", text)
         text = re.sub(r"\bполтысяч\w*\b", "500", text)
         text = re.sub(r"\bполтыщ\w*\b", "500", text)
-        text = re.sub(r"\bполтор[аы]\s+(?:тысяч\w*|тыщ\w*|косар\w*|штук\w*)\b", "1500", text)
+        text = re.sub(r"\bполу?тор[аы]\s+(?:тысяч\w*|тыщ\w*|косар\w*|штук\w*)\b", "1500", text)
         text = re.sub(r"\bполторашк\w*\b", "1500", text)
-        text = re.sub(r"\bполтор[аы]\b", "1.5", text)
+        text = re.sub(r"\bполу?тор[аы]\b", "1.5", text)
         text = re.sub(r"\b(\d+)\s*,\s*(\d+)\b", r"\1.\2", text)
 
         tokens = re.findall(r"\d+\.\d+|\d+|\w+|[^\w\s]", text, re.UNICODE)

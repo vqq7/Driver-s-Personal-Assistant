@@ -1,5 +1,6 @@
 import os
 import threading
+import time
 import webbrowser
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -7,7 +8,6 @@ import pandas as pd
 
 from app.command_handler import VoiceCommandHandler
 from engine.decision import DecisionEngine, _norm_zone, _safe_float
-from engine.formatters import format_pickup_for_tts
 from models import DriverCommand, OrderDecision, ShiftContext, ValidationRules
 from services.csv_logger import ShiftCsvLogger
 from services.session_store import ShiftSessionStore
@@ -18,8 +18,8 @@ from stt.listener import ContinuousVoiceAssistant
 class DriveeAssistantApp:
     # Время жизни смарт-уведомления на экране водителя (сек)
     SMART_NOTIF_TTL_SEC = 15.0
-    # Максимальная пауза между событиями при проигрывании (0 = точное реальное время)
-    DEFAULT_MAX_EVENT_GAP_SEC = 30.0
+    # 0.0 = строго 1:1 реальное время без сжатия пауз (требование полуфинала)
+    DEFAULT_MAX_EVENT_GAP_SEC = 0.0
     SPEED_STEPS = [0.5, 1.0, 2.0, 5.0, 10.0]
 
     def __init__(
@@ -32,17 +32,20 @@ class DriveeAssistantApp:
         demand_path: Optional[str] = None,
         distances_path: Optional[str] = None,
         max_event_gap_sec: float = DEFAULT_MAX_EVENT_GAP_SEC,
-        excel_bom: bool = True,
+        excel_bom: bool = False,
         shift_id: Optional[int] = None,
         driver_id: Optional[int] = None,
+        allow_sim_controls: bool = False,
+        init_stt: bool = True,
     ):
         self.data_dir = data_dir
         self.log_path = log_path
-        self.playback_speed = max(playback_speed, 0.1)
+        self.allow_sim_controls = bool(allow_sim_controls)
+        self.playback_speed = max(playback_speed, 0.1) if self.allow_sim_controls else 1.0
         self.web_port = web_port
         self.demand_path = demand_path
         self.distances_path = distances_path
-        self.max_event_gap_sec = max(0.0, float(max_event_gap_sec))
+        self.max_event_gap_sec = max(0.0, float(max_event_gap_sec)) if self.allow_sim_controls else 0.0
         self.excel_bom = excel_bom
         self.paused = False
 
@@ -59,25 +62,41 @@ class DriveeAssistantApp:
         self._load_shift_data(data_dir, shift_id=shift_id, driver_id=driver_id)
 
         rules = self._build_validation_rules()
-        self.stt = ContinuousVoiceAssistant(
-            model_name="v2_ctc",
-            use_wake_word=use_wake_word,
-            wake_similarity=75.0,
-            cmd_similarity=75.0,
-            rules=rules,
-        )
+        self.stt: Optional[ContinuousVoiceAssistant] = None
+        if init_stt:
+            self.stt = ContinuousVoiceAssistant(
+                model_name="v2_ctc",
+                use_wake_word=use_wake_word,
+                wake_similarity=75.0,
+                cmd_similarity=75.0,
+                rules=rules,
+                tts_ref=self.tts,
+                allow_sim_controls=self.allow_sim_controls,
+            )
 
     def _build_validation_rules(self) -> ValidationRules:
-        known_zones = None
+        collected: set = set()
         if self.zd_df is not None and "zone" in self.zd_df.columns:
-            parsed = set(pd.to_numeric(self.zd_df["zone"], errors="coerce").dropna().astype(int).unique())
-            if len(parsed) >= 20:
-                known_zones = parsed
+            collected.update(pd.to_numeric(self.zd_df["zone"], errors="coerce").dropna().astype(int).unique().tolist())
+        if self.dist_df is not None:
+            for col in ("zone_a", "zone_b"):
+                if col in self.dist_df.columns:
+                    collected.update(pd.to_numeric(self.dist_df[col], errors="coerce").dropna().astype(int).unique().tolist())
+        for order in self.orders_map.values():
+            for col in ("from_zone", "to_zone"):
+                z = _norm_zone(order.get(col))
+                if z.isdigit():
+                    collected.add(int(z))
+
+        known_zones = collected if len(collected) >= 5 else None
+        max_zone_id = max(100, max(collected)) if collected else 100
         return ValidationRules(
             min_bid_rub=50,
             max_bid_rub=50_000,
             min_pickup_km=0.2,
             max_pickup_km=30.0,
+            min_zone_id=1,
+            max_zone_id=max_zone_id,
             valid_zones=known_zones,
         )
 
@@ -93,20 +112,26 @@ class DriveeAssistantApp:
         return None
 
     def _handle_sim_voice_control(self, action: str) -> str:
-        """Выполняет голосовые команды управления симулятором (вызывается под self._lock)."""
+        """Выполняет голосовые команды управления симулятором (только при allow_sim_controls=True)."""
+        if not self.allow_sim_controls:
+            return "Управление лентой отключено в режиме демо"
         if action == "pause":
             self.paused = True
+            self.ctx.set_clock_anchor(self.ctx.live_sim_ts(), speed=self.playback_speed, paused=True)
             return "Лента на паузе"
         if action == "resume":
             self.paused = False
+            self.ctx.set_clock_anchor(self.ctx.current_sim_ts, speed=self.playback_speed, paused=False)
             return "Лента продолжена"
         if action == "speed_up":
             nxt = next((s for s in self.SPEED_STEPS if s > self.playback_speed + 0.01), self.SPEED_STEPS[-1])
             self.playback_speed = nxt
+            self.ctx.set_clock_anchor(self.ctx.live_sim_ts(), speed=self.playback_speed, paused=self.paused)
             return f"Скорость {nxt:g}x"
         if action == "speed_down":
             prev = next((s for s in reversed(self.SPEED_STEPS) if s < self.playback_speed - 0.01), self.SPEED_STEPS[0])
             self.playback_speed = prev
+            self.ctx.set_clock_anchor(self.ctx.live_sim_ts(), speed=self.playback_speed, paused=self.paused)
             return f"Скорость {prev:g}x"
         if action == "restart":
             self.paused = False
@@ -152,7 +177,7 @@ class DriveeAssistantApp:
             ctx=self.ctx,
             tts=self.tts,
             logger=self.logger,
-            sim_control=self._handle_sim_voice_control,
+            sim_control=(self._handle_sim_voice_control if self.allow_sim_controls else None),
         )
 
     def _ensure_playback_thread(self) -> None:
@@ -171,6 +196,7 @@ class DriveeAssistantApp:
                 "selected_driver_id": self.ctx.selected_driver_id,
                 "paused": self.paused,
                 "playback_speed": self.playback_speed,
+                "allow_sim_controls": self.allow_sim_controls,
                 "sessions": sessions,
             }
 
@@ -186,6 +212,7 @@ class DriveeAssistantApp:
             self.paused = False
             if hasattr(self.tts, "stop"):
                 self.tts.stop()
+            # Пересоздаём log.csv, чтобы в нём всегда был ровно один прогон смены
             self.logger = ShiftCsvLogger(log_path=self.log_path, excel_bom=self.excel_bom)
             self._load_shift_data(self.data_dir, shift_id=resolved, reuse_store=True)
             self._restart_event.set()
@@ -209,7 +236,7 @@ class DriveeAssistantApp:
                 self.tts.stop()
             self.logger = ShiftCsvLogger(log_path=self.log_path, excel_bom=self.excel_bom)
             self._load_shift_data(new_data_dir, shift_id=shift_id, driver_id=driver_id, reuse_store=False)
-            if hasattr(self, "stt"):
+            if self.stt is not None:
                 self.stt.rules = self._build_validation_rules()
             self._restart_event.set()
             self._ensure_playback_thread()
@@ -258,17 +285,25 @@ class DriveeAssistantApp:
         with self._lock:
             return self.cmd_handler.message_passenger(text=text, order_id=order_id)
 
-    def set_paused(self, paused: bool) -> None:
+    def set_paused(self, paused: bool) -> bool:
+        if not self.allow_sim_controls:
+            return False
         with self._lock:
             self.paused = bool(paused)
+            self.ctx.set_clock_anchor(self.ctx.live_sim_ts(), speed=self.playback_speed, paused=self.paused)
+        return True
 
-    def set_speed(self, speed: float) -> None:
+    def set_speed(self, speed: float) -> bool:
+        if not self.allow_sim_controls:
+            return False
         with self._lock:
             self.playback_speed = max(0.1, min(20.0, float(speed)))
+            self.ctx.set_clock_anchor(self.ctx.live_sim_ts(), speed=self.playback_speed, paused=self.paused)
+        return True
 
     def set_wake_word(self, enabled: bool) -> None:
         with self._lock:
-            if hasattr(self, "stt"):
+            if self.stt is not None:
                 self.stt.set_wake_word_mode(bool(enabled))
 
     def _detect_start_ts(self) -> pd.Timestamp:
@@ -288,7 +323,24 @@ class DriveeAssistantApp:
             self.cmd_handler.handle(cmd)
 
     def execute_text_command(self, text: str) -> None:
-        cmd = self.stt.process_text_command(text)
+        if self.stt is not None:
+            cmd = self.stt.process_text_command(text)
+        else:
+            from datetime import datetime
+            from stt.normalizer import RussianNumberNormalizer
+            from stt.parser import FuzzyCommandParser
+            norm_text = RussianNumberNormalizer.normalize(text)
+            if not norm_text:
+                return
+            cmd = FuzzyCommandParser.parse(
+                clean_text=norm_text,
+                raw_text=text.strip(),
+                driver_end_ts=datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                stt_latency_ms=0.0,
+                min_similarity=75.0,
+                rules=self._build_validation_rules(),
+                allow_sim_controls=self.allow_sim_controls,
+            )
         if cmd is not None:
             self._on_voice_command(cmd)
 
@@ -311,20 +363,10 @@ class DriveeAssistantApp:
             for idx, mo in enumerate(self.ctx.my_orders, start=1):
                 item = {k: v for k, v in mo.items() if not k.startswith("_")}
                 item["index"] = idx
-                eta_ts = mo.get("_eta_end_ts")
-                if eta_ts is not None and mo.get("status") == "in_progress":
-                    rem = (eta_ts - self.ctx.current_sim_ts).total_seconds()
-                    item["remaining_s"] = max(0, int(round(rem)))
-                else:
-                    item["remaining_s"] = None
+                item["remaining_s"] = None
                 if mo.get("status") in ("in_progress", "queued"):
                     active_my_count += 1
                 clean_my_orders.append(item)
-
-            ride_remaining_s: Optional[int] = None
-            if self.ctx.ride_end_sim_ts is not None and st.quiet:
-                rem = (self.ctx.ride_end_sim_ts - self.ctx.current_sim_ts).total_seconds()
-                ride_remaining_s = max(0, int(round(rem)))
 
             return {
                 "data_dir": self.data_dir,
@@ -336,10 +378,12 @@ class DriveeAssistantApp:
                 "sessions_count": self.session_store.total_sessions_count() if self.session_store else 0,
                 "paused": self.paused,
                 "playback_speed": self.playback_speed,
-                "use_wake_word": bool(getattr(self.stt, "use_wake_word", False)) if hasattr(self, "stt") else False,
+                "allow_sim_controls": self.allow_sim_controls,
+                "use_wake_word": bool(getattr(self.stt, "use_wake_word", False)) if self.stt is not None else False,
                 "active_order_id": self.ctx.active_order_id,
+                "last_announced_order_id": self.ctx.last_announced_order_id,
                 "active_recommended_bid": self.ctx.active_recommended_bid,
-                "ride_remaining_s": ride_remaining_s,
+                "ride_remaining_s": None,
                 "shift_summary": self.ctx.shift_summary,
                 "active_my_orders_count": active_my_count,
                 "my_orders": clean_my_orders,
@@ -351,6 +395,8 @@ class DriveeAssistantApp:
                     "max_pickup_km": st.max_pickup_km,
                     "min_trip_km": st.min_trip_km,
                     "max_trip_km": st.max_trip_km,
+                    "min_trip_min": st.min_trip_min,
+                    "max_trip_min": st.max_trip_min,
                     "target_zone": st.target_zone,
                     "exclude_outside_city": st.exclude_outside_city,
                     "excluded_zones": sorted(list(st.excluded_zones)),
@@ -405,9 +451,11 @@ class DriveeAssistantApp:
             }
 
     def _speak_info_hint(self, text: str, desc: str = "", force_audio: bool = False) -> None:
-        sim_ts = self.ctx.sim_ts_str()
         allow_audio = force_audio or (not self.engine.state.quiet)
-        real_ts = self.tts.speak(text, allow_audio=allow_audio)
+        if not allow_audio:
+            return
+        sim_ts = self.ctx.sim_ts_str()
+        real_ts = self.tts.speak(text, allow_audio=True, interrupt=False)
         self.logger.log_assistant(sim_ts, text, real_ts, action="info")
         self._push_event_log({
             "ts": sim_ts,
@@ -418,51 +466,7 @@ class DriveeAssistantApp:
             "bid": None,
             "latency_ms": None,
         })
-        mute_tag = "" if allow_audio else " [без звука]"
-        print(f"💡 [Подсказка -> info{mute_tag}] '{text}' ({desc})")
-
-    def _check_ride_timer(self, event_ts: pd.Timestamp) -> None:
-        """Завершает текущую поездку по таймеру и переводит следующий заказ из очереди в работу."""
-        if self.engine.state.quiet and self.ctx.ride_end_sim_ts is not None and event_ts >= self.ctx.ride_end_sim_ts:
-            in_prog = next((o for o in self.ctx.my_orders if o.get("status") == "in_progress"), None)
-            if in_prog is not None:
-                self.cmd_handler.complete_my_order(order_id=int(in_prog["order_id"]), sim_ts=self.ctx.sim_ts_str())
-            else:
-                self.ctx.ride_end_sim_ts = None
-                self.engine.set_quiet(False)
-                self._speak_info_hint("Поездка завершена, снова на линии", desc="Таймер поездки")
-
-    def _check_proactive_hints(self, event_ts: pd.Timestamp) -> None:
-        """Проверяет длительность работы без перерыва и простой между заказами."""
-        if self.engine.state.quiet:
-            return
-
-        work_hours = (event_ts - self.ctx.shift_start_ts).total_seconds() / 3600.0
-        if work_hours >= 4.0 and not self.engine.state.fatigue_warned:
-            self.engine.state.fatigue_warned = True
-            self._speak_info_hint("Вы долго без перерыва, советую отдохнуть", desc=f"На линии {work_hours:.1f} ч")
-            return
-
-        ref_ts = self.engine.state.last_ride_ts or self.engine.last_announced_ts or self.ctx.shift_start_ts
-        idle_sec = (event_ts - ref_ts).total_seconds()
-        last_hint_gap = (
-            (event_ts - self.engine.state.idle_hint_sent_ts).total_seconds()
-            if self.engine.state.idle_hint_sent_ts is not None
-            else 9999.0
-        )
-        if idle_sec >= 240.0 and last_hint_gap >= 300.0:
-            best_zone, dist_km = self.engine.recommend_best_zone(
-                self.engine.state.current_zone,
-                current_ts=event_ts,
-            )
-            if best_zone and str(best_zone) != str(self.engine.state.current_zone):
-                self.engine.state.idle_hint_sent_ts = event_ts
-                if dist_km is not None:
-                    dist_str = format_pickup_for_tts(dist_km * 1000.0)
-                    phrase = f"Здесь тихо, до зоны {best_zone} {dist_str}"
-                else:
-                    phrase = f"Здесь тихо, в зоне {best_zone} больше заказов"
-                self._speak_info_hint(phrase, desc=f"Простой {int(idle_sec)} с")
+        print(f"💡 [Подсказка -> info] '{text}' ({desc})")
 
     def _build_card_and_decision(
         self,
@@ -497,6 +501,7 @@ class DriveeAssistantApp:
         rec_price = int(round(rec_num)) if (rec_num is not None and rec_num > 0) else pax_price
         trip_dist_num = _safe_float(eval_order.get("trip_distance_m"))
         trip_km = round(trip_dist_num / 1000.0, 1) if trip_dist_num is not None else 0.0
+        trip_dur_num = _safe_float(eval_order.get("trip_duration_s"))
 
         card_info = {
             "order_id": oid,
@@ -505,7 +510,9 @@ class DriveeAssistantApp:
             "rec_price": rec_price,
             "pickup_m": float(pickup_m),
             "pickup_km": round(pickup_m / 1000.0, 1),
+            "trip_distance_m": float(trip_dist_num or 0.0),
             "trip_km": trip_km,
+            "trip_duration_s": float(trip_dur_num or 0.0),
             "from_zone": _norm_zone(eval_order.get("from_zone", "")),
             "to_zone": _norm_zone(eval_order.get("to_zone", "")),
             "profitable": decision.is_profitable,
@@ -525,31 +532,44 @@ class DriveeAssistantApp:
     def _announce_decision(
         self,
         decision: OrderDecision,
+        card_info: Dict[str, Any],
         event_ts: pd.Timestamp,
         prefix_icon: str,
         label: str,
-    ) -> None:
-        """Озвучивает выгодный заказ и записывает рекомендацию в log.csv."""
+    ) -> bool:
+        """
+        Озвучивает выгодный заказ и записывает рекомендацию в log.csv.
+        Если TTS занят, возвращает False (без пометки announced), чтобы не обрывать фразу
+        и озвучить заказ на следующем тике, пока он ещё в ленте/уведомлении.
+        """
         if not decision.should_speak or self.engine.state.quiet:
-            return
+            return False
+        if self.tts.is_speaking:
+            return False
 
         oid = decision.order_id
-        sim_ts = self.ctx.sim_ts_str()
+        sim_ts = pd.Timestamp(event_ts).strftime("%Y-%m-%d %H:%M:%S")
+        pax_price = int(card_info.get("price", 0))
+        # Пишем bid только если ставка реально прозвучала ("ставь N"), иначе пусто
+        log_bid: Optional[int] = decision.recommended_bid if (decision.recommended_bid != pax_price) else None
+
         self.engine.mark_announced(oid, event_ts)
         self.ctx.active_order_id = oid
         self.ctx.active_order_score = decision.score_hourly
         self.ctx.active_recommended_bid = decision.recommended_bid
+        self.ctx.last_announced_order_id = oid
+        self.ctx.last_announced_card = {k: v for k, v in card_info.items() if not k.startswith("_")}
 
         print(f"[{sim_ts}] {prefix_icon} {label} #{oid}: {decision.speech_text} ({decision.score_hourly:.0f} ₽/ч)")
 
-        real_ts = self.tts.speak(decision.speech_text, allow_audio=True)
+        real_ts = self.tts.speak(decision.speech_text, allow_audio=True, interrupt=False)
         self.logger.log_assistant(
             sim_ts=sim_ts,
             text=decision.speech_text,
             real_start_ts=real_ts,
             action=decision.action,
             order_id=oid,
-            bid=decision.recommended_bid,
+            bid=log_bid,
         )
         self._push_event_log({
             "ts": sim_ts,
@@ -557,19 +577,20 @@ class DriveeAssistantApp:
             "text": decision.speech_text,
             "action": decision.action,
             "order_id": oid,
-            "bid": decision.recommended_bid,
+            "bid": log_bid,
             "latency_ms": None,
         })
+        return True
 
     def _interruptible_sleep(self, seconds: float) -> bool:
-        """Ждёт заданное время с поддержкой паузы, смены скорости и мгновенного перезапуска."""
-        step = 0.2
+        """Ждёт заданное время с поддержкой паузы (в режиме отладки) и перезапуска."""
+        step = 0.1
         remaining = seconds
-        while remaining > 0 or self.paused:
+        while remaining > 0 or (self.allow_sim_controls and self.paused):
             if self.stop_event.is_set() or self._restart_event.is_set():
                 return False
-            if self.paused:
-                if self._restart_event.wait(timeout=0.2):
+            if self.allow_sim_controls and self.paused:
+                if self._restart_event.wait(timeout=0.1):
                     return False
                 continue
             chunk = min(step, remaining)
@@ -577,6 +598,108 @@ class DriveeAssistantApp:
                 return False
             remaining -= chunk
         return not self.stop_event.is_set()
+
+    def _process_single_event(self, event_ts: pd.Timestamp, ev_type: str, payload: dict) -> None:
+        """Обрабатывает одно событие ленты или смарт-уведомления (вызывается под self._lock)."""
+        self.ctx.set_clock_anchor(event_ts, speed=self.playback_speed, paused=self.paused)
+
+        dz = _norm_zone(payload.get("driver_zone"))
+        if dz:
+            self.engine.state.current_zone = dz
+
+        expired_notifs = [
+            nid for nid, info in self.ctx.active_smart_notifs.items()
+            if (event_ts - info["_sent_ts"]).total_seconds() > self.SMART_NOTIF_TTL_SEC
+        ]
+        for nid in expired_notifs:
+            self.ctx.active_smart_notifs.pop(nid, None)
+            if self.ctx.active_order_id == nid:
+                self.ctx.active_order_id = None
+                self.ctx.active_order_score = 0.0
+
+        if ev_type == "feed":
+            raw_ids = str(payload.get("order_ids", "")).strip()
+            raw_pickups = str(payload.get("pickup_m", "")).strip()
+            if not raw_ids or raw_ids.lower() == "nan":
+                self.ctx.visible_feed_orders.clear()
+                self.ctx.feed_cards.clear()
+                if self.ctx.active_order_id not in self.ctx.active_smart_notifs:
+                    self.ctx.active_order_id = None
+                    self.ctx.active_order_score = 0.0
+                return
+
+            ids = []
+            for x in raw_ids.split(";"):
+                tok = x.strip()
+                if tok and tok.lower() != "nan":
+                    num = _safe_float(tok)
+                    if num is not None:
+                        ids.append(int(num))
+            pickups = []
+            for x in raw_pickups.split(";"):
+                tok = x.strip()
+                if tok and tok.lower() != "nan":
+                    num = _safe_float(tok)
+                    if num is not None:
+                        pickups.append(float(num))
+
+            self.ctx.visible_feed_orders = set(ids)
+
+            if (
+                self.ctx.active_order_id is not None
+                and self.ctx.active_order_id not in self.ctx.visible_feed_orders
+                and self.ctx.active_order_id not in self.ctx.active_smart_notifs
+            ):
+                self.ctx.active_order_id = None
+                self.ctx.active_order_score = 0.0
+
+            new_cards: List[dict] = []
+            speak_candidates: List[Tuple[OrderDecision, Dict[str, Any], str, str]] = []
+
+            for oid, pickup_m in zip(ids, pickups):
+                res = self._build_card_and_decision(oid, pickup_m, event_ts, "feed", is_expired=False)
+                if res:
+                    card, decision = res
+                    new_cards.append(card)
+                    if decision.should_speak:
+                        speak_candidates.append((decision, card, "📢", "Лента"))
+
+            # Проверяем отложенные активные смарт-уведомления, если TTS освободился
+            for nid, ncard in list(self.ctx.active_smart_notifs.items()):
+                if nid in self.engine.state.announced_orders or nid in self.engine.state.closed_orders:
+                    continue
+                pending_dec = ncard.get("_pending_decision")
+                if pending_dec is not None and pending_dec.should_speak:
+                    speak_candidates.append((pending_dec, ncard, "⚡", "Уведомление"))
+
+            new_cards.sort(key=lambda c: (bool(c["profitable"]), c["score_hourly"]), reverse=True)
+            self.ctx.feed_cards = new_cards
+            self.cmd_handler.get_ordered_visible_cards()
+
+            if speak_candidates:
+                best_dec, best_card, icon, lbl = max(speak_candidates, key=lambda item: item[0].score_hourly)
+                if self._announce_decision(best_dec, best_card, event_ts, icon, lbl):
+                    best_card.pop("_pending_decision", None)
+
+        elif ev_type == "smartnotif":
+            oid_num = _safe_float(payload.get("order_id"))
+            pk_num = _safe_float(payload.get("pickup_m"))
+            fb_price = _safe_float(payload.get("price"))
+            if oid_num is not None and pk_num is not None:
+                oid = int(oid_num)
+                res = self._build_card_and_decision(
+                    oid, pk_num, event_ts, "smartnotif", is_expired=False, fallback_price=fb_price
+                )
+                if res:
+                    card, decision = res
+                    card["_sent_ts"] = event_ts
+                    if decision.should_speak:
+                        card["_pending_decision"] = decision
+                    self.ctx.active_smart_notifs[oid] = card
+                    self.cmd_handler.get_ordered_visible_cards()
+                    if decision.should_speak:
+                        if self._announce_decision(decision, card, event_ts, "⚡", "Уведомление"):
+                            card.pop("_pending_decision", None)
 
     def _run_shift_playback(self) -> None:
         while not self.stop_event.is_set():
@@ -594,122 +717,58 @@ class DriveeAssistantApp:
                 print("[Симулятор] Нет событий в выбранной смене.")
                 return
 
+            first_ts = events[0][0]
+            last_ts = events[-1][0]
+            with self._lock:
+                self.ctx.shift_start_ts = first_ts
+                self.ctx.shift_end_ts = last_ts
+                self.ctx.set_clock_anchor(first_ts, speed=self.playback_speed, paused=self.paused)
+
             sid_label = f"Смена #{self.ctx.selected_shift_id}" if self.ctx.selected_shift_id is not None else "Смена"
             did_label = f" (водитель #{self.ctx.selected_driver_id})" if self.ctx.selected_driver_id is not None else ""
-            print(f"[Симулятор] {sid_label}{did_label}: событий {len(events)}. Старт: {self.ctx.shift_start_ts}")
+            mode_label = "1:1 ДЕМО" if not self.allow_sim_controls else f"отладка {self.playback_speed:g}x"
+            print(f"[Симулятор] {sid_label}{did_label} [{mode_label}]: событий {len(events)}. Старт: {first_ts}")
 
-            with self._lock:
-                best_zone, _ = self.engine.recommend_best_zone(current_ts=self.ctx.shift_start_ts)
-                if best_zone:
-                    self._speak_info_hint(f"В зоне {best_zone} сейчас высокий спрос, удачной смены", desc="Старт смены")
-
-            prev_ts = events[0][0]
+            strict_realtime = (not self.allow_sim_controls) and (self.max_event_gap_sec == 0.0)
+            playback_start_mono = time.monotonic()
+            prev_ts = first_ts
 
             for event_ts, _, ev_type, payload in events:
                 if self.stop_event.is_set() or self._restart_event.is_set():
                     break
 
-                dt_sec = (event_ts - prev_ts).total_seconds()
-                if dt_sec > 0:
-                    capped_dt = min(dt_sec, self.max_event_gap_sec) if self.max_event_gap_sec > 0 else dt_sec
-                    sleep_sec = capped_dt / max(self.playback_speed, 0.1)
-                    if not self._interruptible_sleep(sleep_sec):
-                        break
-                elif self.paused:
-                    if not self._interruptible_sleep(0.0):
-                        break
+                if strict_realtime:
+                    target_mono = playback_start_mono + (event_ts - first_ts).total_seconds()
+                    wait_sec = target_mono - time.monotonic()
+                    if wait_sec > 0:
+                        if not self._interruptible_sleep(wait_sec):
+                            break
+                else:
+                    dt_sec = (event_ts - prev_ts).total_seconds()
+                    if dt_sec > 0:
+                        capped_dt = min(dt_sec, self.max_event_gap_sec) if self.max_event_gap_sec > 0 else dt_sec
+                        sleep_sec = capped_dt / max(self.playback_speed, 0.1)
+                        if not self._interruptible_sleep(sleep_sec):
+                            break
+                    elif self.paused:
+                        if not self._interruptible_sleep(0.0):
+                            break
                 prev_ts = event_ts
 
                 with self._lock:
-                    self.ctx.current_sim_ts = event_ts
-                    self._check_ride_timer(event_ts)
-
-                    dz = _norm_zone(payload.get("driver_zone"))
-                    if dz:
-                        self.engine.state.current_zone = dz
-
-                    expired_notifs = [
-                        nid for nid, info in self.ctx.active_smart_notifs.items()
-                        if (event_ts - info["_sent_ts"]).total_seconds() > self.SMART_NOTIF_TTL_SEC
-                    ]
-                    for nid in expired_notifs:
-                        self.ctx.active_smart_notifs.pop(nid, None)
-                        if self.ctx.active_order_id == nid:
-                            self.ctx.active_order_id = None
-                            self.ctx.active_order_score = 0.0
-
-                    if ev_type == "feed":
-                        raw_ids = str(payload.get("order_ids", "")).strip()
-                        raw_pickups = str(payload.get("pickup_m", "")).strip()
-                        if not raw_ids or raw_ids.lower() == "nan":
-                            self.ctx.visible_feed_orders.clear()
-                            self.ctx.feed_cards.clear()
-                            if self.ctx.active_order_id not in self.ctx.active_smart_notifs:
-                                self.ctx.active_order_id = None
-                                self.ctx.active_order_score = 0.0
-                            self._check_proactive_hints(event_ts)
-                            continue
-
-                        ids = [int(float(x)) for x in raw_ids.split(";") if x and x.lower() != "nan"]
-                        pickups = [float(x) for x in raw_pickups.split(";") if x and x.lower() != "nan"]
-                        self.ctx.visible_feed_orders = set(ids)
-
-                        if (
-                            self.ctx.active_order_id is not None
-                            and self.ctx.active_order_id not in self.ctx.visible_feed_orders
-                            and self.ctx.active_order_id not in self.ctx.active_smart_notifs
-                        ):
-                            self.ctx.active_order_id = None
-                            self.ctx.active_order_score = 0.0
-
-                        new_cards: List[dict] = []
-                        speak_candidates: List[OrderDecision] = []
-
-                        for oid, pickup_m in zip(ids, pickups):
-                            res = self._build_card_and_decision(oid, pickup_m, event_ts, "feed", is_expired=False)
-                            if res:
-                                card, decision = res
-                                new_cards.append(card)
-                                if decision.should_speak:
-                                    speak_candidates.append(decision)
-
-                        new_cards.sort(key=lambda c: (bool(c["profitable"]), c["score_hourly"]), reverse=True)
-                        self.ctx.feed_cards = new_cards
-                        self.cmd_handler.get_ordered_visible_cards()
-
-                        if speak_candidates:
-                            best_decision = max(speak_candidates, key=lambda d: d.score_hourly)
-                            self._announce_decision(best_decision, event_ts, "📢", "Лента")
-
-                    elif ev_type == "smartnotif":
-                        oid_num = _safe_float(payload.get("order_id"))
-                        pk_num = _safe_float(payload.get("pickup_m"))
-                        fb_price = _safe_float(payload.get("price"))
-                        if oid_num is not None and pk_num is not None:
-                            oid = int(oid_num)
-                            res = self._build_card_and_decision(
-                                oid, pk_num, event_ts, "smartnotif", is_expired=False, fallback_price=fb_price
-                            )
-                            if res:
-                                card, decision = res
-                                card["_sent_ts"] = event_ts
-                                self.ctx.active_smart_notifs[oid] = card
-                                self.cmd_handler.get_ordered_visible_cards()
-                                if decision.should_speak:
-                                    self._announce_decision(decision, event_ts, "⚡", "Уведомление")
-
-                    self._check_proactive_hints(event_ts)
+                    self._process_single_event(event_ts, ev_type, payload)
 
             if not self._restart_event.is_set():
                 with self._lock:
                     self.ctx.shift_finished = True
+                    self.ctx.current_sim_ts = last_ts
                     summary_data = self.cmd_handler.build_shift_summary()
                     self.ctx.shift_summary = summary_data
                     summary = (
                         f"Смена окончена: {summary_data['rides_count']} поездок, "
                         f"заработано {summary_data['earnings']} рублей"
                     )
-                    self._speak_info_hint(summary, desc="Итог смены")
+                    self._speak_info_hint(summary, desc="Итог смены", force_audio=True)
                 print(f"\n[Симулятор] {summary}. Все события записаны в {self.log_path}.")
                 break
 
@@ -727,10 +786,14 @@ class DriveeAssistantApp:
         self._ensure_playback_thread()
 
         try:
-            self.stt.listen_forever(
-                on_command=self._on_voice_command,
-                silence_threshold=silence_threshold,
-            )
+            if self.stt is not None:
+                self.stt.listen_forever(
+                    on_command=self._on_voice_command,
+                    silence_threshold=silence_threshold,
+                )
+            else:
+                while not self.stop_event.is_set():
+                    time.sleep(0.2)
         finally:
             self.stop_event.set()
             self._restart_event.set()

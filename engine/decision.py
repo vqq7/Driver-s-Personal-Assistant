@@ -57,6 +57,12 @@ class DecisionEngine:
     DEADHEAD_WEIGHT: float = 0.25
     DEADHEAD_MAX_SEC: float = 90.0
 
+    # Пороги для качественных фильтров поездок без чисел
+    SHORT_TRIP_MAX_KM: float = 5.0
+    NO_SHORT_TRIP_MIN_KM: float = 3.0
+    NO_LONG_TRIP_MAX_KM: float = 10.0
+    LONG_TRIP_MIN_KM: float = 8.0
+
     def __init__(
         self,
         zone_demand_df: Optional[pd.DataFrame] = None,
@@ -105,9 +111,9 @@ class DecisionEngine:
         self.zone_dist_lookup: Dict[Tuple[str, str], float] = {}
         if zone_distances_df is not None and len(zone_distances_df) > 0:
             for row in zone_distances_df.itertuples():
-                za = _norm_zone(row.zone_a)
-                zb = _norm_zone(row.zone_b)
-                d = _safe_float(row.distance_km)
+                za = _norm_zone(getattr(row, "zone_a", ""))
+                zb = _norm_zone(getattr(row, "zone_b", ""))
+                d = _safe_float(getattr(row, "distance_km", None))
                 if za and zb and d is not None and d >= 0:
                     self.zone_dist_lookup[(za, zb)] = d
                     self.zone_dist_lookup[(zb, za)] = d
@@ -145,6 +151,46 @@ class DecisionEngine:
         while len(self.recent_scores) > self.recent_scores_maxlen:
             self.recent_scores.popitem(last=False)
 
+    def _snapshot_filters(self) -> Dict[str, Any]:
+        st = self.state
+        return {
+            "min_price": st.min_price,
+            "max_pickup_km": st.max_pickup_km,
+            "min_hourly": st.min_hourly,
+            "min_trip_km": st.min_trip_km,
+            "max_trip_km": st.max_trip_km,
+            "min_trip_min": st.min_trip_min,
+            "max_trip_min": st.max_trip_min,
+            "target_zone": st.target_zone,
+            "exclude_outside_city": st.exclude_outside_city,
+            "excluded_zones": set(st.excluded_zones),
+            "quiet": st.quiet,
+        }
+
+    def _push_filter_snapshot(self) -> None:
+        self.state.filter_history.append(self._snapshot_filters())
+        if len(self.state.filter_history) > 20:
+            self.state.filter_history.pop(0)
+
+    def undo_last_filter(self) -> bool:
+        """Откатывает последнее применённое условие/фильтр водителя."""
+        if not self.state.filter_history:
+            return False
+        snap = self.state.filter_history.pop()
+        st = self.state
+        st.min_price = int(snap["min_price"])
+        st.max_pickup_km = float(snap["max_pickup_km"])
+        st.min_hourly = int(snap["min_hourly"])
+        st.min_trip_km = float(snap["min_trip_km"])
+        st.max_trip_km = float(snap["max_trip_km"])
+        st.min_trip_min = float(snap["min_trip_min"])
+        st.max_trip_min = float(snap["max_trip_min"])
+        st.target_zone = snap["target_zone"]
+        st.exclude_outside_city = bool(snap["exclude_outside_city"])
+        st.excluded_zones = set(snap["excluded_zones"])
+        self.set_quiet(bool(snap["quiet"]))
+        return True
+
     def set_quiet(self, enabled: bool) -> None:
         was_quiet = self.state.quiet
         self.state.quiet = bool(enabled)
@@ -161,9 +207,13 @@ class DecisionEngine:
         self.state.min_hourly = 0
         self.state.min_trip_km = 0.0
         self.state.max_trip_km = 0.0
+        self.state.min_trip_min = 0.0
+        self.state.max_trip_min = 0.0
         self.state.target_zone = None
         self.state.exclude_outside_city = False
         self.state.excluded_zones.clear()
+        self.state.filter_history.clear()
+        self.set_quiet(False)
 
     def _apply_filter_payload(self, payload: Any) -> None:
         if payload is None:
@@ -173,6 +223,8 @@ class DecisionEngine:
             if isinstance(payload, dict):
                 return payload.get(name, default)
             return getattr(payload, name, default)
+
+        self._push_filter_snapshot()
 
         if get_field("reset"):
             self._reset_all_filters()
@@ -202,6 +254,14 @@ class DecisionEngine:
         max_trip_km = get_field("max_trip_km")
         if max_trip_km is not None:
             self.state.max_trip_km = float(max_trip_km)
+
+        min_trip_min = get_field("min_trip_min")
+        if min_trip_min is not None:
+            self.state.min_trip_min = float(min_trip_min)
+
+        max_trip_min = get_field("max_trip_min")
+        if max_trip_min is not None:
+            self.state.max_trip_min = float(max_trip_min)
 
         target_zone = get_field("target_zone")
         if target_zone is not None:
@@ -252,43 +312,81 @@ class DecisionEngine:
         if intent == "SET_FILTERS":
             self._apply_filter_payload(payload)
         elif intent == "SET_MIN_PRICE" and val is not None:
+            self._push_filter_snapshot()
             self.state.min_price = int(float(val))
         elif intent == "SET_MAX_DIST" and val is not None:
+            self._push_filter_snapshot()
             self.state.max_pickup_km = float(val)
         elif intent == "SET_MIN_HOURLY" and val is not None:
+            self._push_filter_snapshot()
             self.state.min_hourly = int(float(val))
         elif intent == "SET_MIN_TRIP_KM" and val is not None:
+            self._push_filter_snapshot()
             self.state.min_trip_km = float(val)
         elif intent == "SET_MAX_TRIP_KM" and val is not None:
+            self._push_filter_snapshot()
             self.state.max_trip_km = float(val)
+        elif intent == "SET_MIN_TRIP_MIN" and val is not None:
+            self._push_filter_snapshot()
+            self.state.min_trip_min = float(val)
+        elif intent == "SET_MAX_TRIP_MIN" and val is not None:
+            self._push_filter_snapshot()
+            self.state.max_trip_min = float(val)
+        elif intent == "SHORT_TRIPS_ONLY":
+            self._push_filter_snapshot()
+            self.state.max_trip_km = self.SHORT_TRIP_MAX_KM
+            self.state.min_trip_km = 0.0
+        elif intent == "NO_SHORT_TRIPS":
+            self._push_filter_snapshot()
+            self.state.min_trip_km = self.NO_SHORT_TRIP_MIN_KM
+        elif intent == "NO_LONG_TRIPS":
+            self._push_filter_snapshot()
+            self.state.max_trip_km = self.NO_LONG_TRIP_MAX_KM
+        elif intent == "LONG_TRIPS_ONLY":
+            self._push_filter_snapshot()
+            self.state.min_trip_km = self.LONG_TRIP_MIN_KM
+            self.state.max_trip_km = 0.0
         elif intent == "SET_TARGET_ZONE" and val is not None:
             tz_norm = _norm_zone(val)
             if tz_norm.isdigit():
+                self._push_filter_snapshot()
                 self.state.target_zone = tz_norm
         elif intent == "RESET_TARGET_ZONE":
+            self._push_filter_snapshot()
             self.state.target_zone = None
         elif intent == "EXCLUDE_OUTSIDE_CITY":
+            self._push_filter_snapshot()
             self.state.exclude_outside_city = True
         elif intent == "ALLOW_OUTSIDE_CITY":
+            self._push_filter_snapshot()
             self.state.exclude_outside_city = False
         elif intent == "EXCLUDE_ZONE" and val is not None:
             z_norm = _norm_zone(val)
             if z_norm.isdigit():
+                self._push_filter_snapshot()
                 self.state.excluded_zones.add(z_norm)
         elif intent == "UNEXCLUDE_ZONE" and val is not None:
             z_norm = _norm_zone(val)
             if z_norm:
+                self._push_filter_snapshot()
                 self.state.excluded_zones.discard(z_norm)
         elif intent == "RESET_PRICE_FILTER":
+            self._push_filter_snapshot()
             self.state.min_price = 0
         elif intent == "RESET_DIST_FILTER":
+            self._push_filter_snapshot()
             self.state.max_pickup_km = 30.0
         elif intent == "RESET_HOURLY_FILTER":
+            self._push_filter_snapshot()
             self.state.min_hourly = 0
         elif intent == "RESET_TRIP_FILTER":
+            self._push_filter_snapshot()
             self.state.min_trip_km = 0.0
             self.state.max_trip_km = 0.0
+            self.state.min_trip_min = 0.0
+            self.state.max_trip_min = 0.0
         elif intent == "RESET_ZONES_FILTER":
+            self._push_filter_snapshot()
             self.state.excluded_zones.clear()
         elif intent == "RESET_FILTERS":
             self._reset_all_filters()
@@ -300,7 +398,8 @@ class DecisionEngine:
             self.state.goal_reached_announced = False
         elif intent == "ADD_EXPENSE" and val is not None:
             self.state.expenses += int(float(val))
-        elif intent == "PASSENGER_IN" or intent == "TAKE_BREAK":
+        elif intent in ("PASSENGER_IN", "TAKE_BREAK"):
+            self._push_filter_snapshot()
             self._set_quiet(True)
         elif intent == "PASSENGER_OUT":
             self._set_quiet(False)
@@ -359,7 +458,6 @@ class DecisionEngine:
             dist_km = self.zone_dist_lookup.get((cur_norm, best_zone)) if (cur_norm and cur_norm != best_zone) else None
             return str(best_zone), dist_km
 
-        # Учитываем и силу спроса, и затраты на холостой переезд до зоны
         def _zone_score(z: str) -> float:
             dem = numeric_demand[z]
             if z == cur_norm:
@@ -561,6 +659,8 @@ class DecisionEngine:
             # Голосовые фильтры водителя
             screen_pickup_km = pickup_m / 1000.0
             trip_km = trip_dist_m / 1000.0
+            trip_min = trip_dur_s / 60.0
+
             if pax_price < self.state.min_price:
                 return OrderDecision(oid, False, False, "ignore", bid, "", f"Цена {pax_price} ₽ ниже фильтра {self.state.min_price} ₽", cycle_hourly)
             if screen_pickup_km > self.state.max_pickup_km:
@@ -577,6 +677,16 @@ class DecisionEngine:
                 return OrderDecision(
                     oid, False, False, "ignore", bid, "",
                     f"Поездка {trip_km:.1f} км длиннее фильтра {self.state.max_trip_km:.1f} км", cycle_hourly
+                )
+            if self.state.min_trip_min > 0.0 and trip_min < self.state.min_trip_min:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Поездка {trip_min:.0f} мин короче фильтра {self.state.min_trip_min:.0f} мин", cycle_hourly
+                )
+            if self.state.max_trip_min > 0.0 and trip_min > self.state.max_trip_min:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Поездка {trip_min:.0f} мин дольше фильтра {self.state.max_trip_min:.0f} мин", cycle_hourly
                 )
             if self.state.target_zone and to_zone != self.state.target_zone:
                 return OrderDecision(
@@ -605,9 +715,9 @@ class DecisionEngine:
                 return OrderDecision(oid, False, True, "recommend", bid, "", "Уже озвучен ранее", cycle_hourly)
 
             if self.state.quiet:
-                return OrderDecision(oid, False, True, "ignore", bid, "", "Пассажир в салоне (тихий режим)", cycle_hourly)
+                return OrderDecision(oid, False, True, "ignore", bid, "", "Тихий режим", cycle_hourly)
 
-            # Короткая реплика для озвучки
+            # Короткая реплика для озвучки (строго <= 12 слов)
             pickup_phrase = format_pickup_for_tts(pickup_m)
             zone_prefix = ""
             if to_zone == "other":
