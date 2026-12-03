@@ -12,16 +12,17 @@
   --accent: #b4f82b;
   --accent-glow: rgba(180, 248, 43, 0.45);
   --accent-soft: rgba(180, 248, 43, 0.14);
+  --danger: #f87171;
 
-  /* Гибкие размеры и отступы */
-  --shell-width: clamp(320px, 92vw, 480px);
+  /* Размеры и отступы */
+  --shell-width: clamp(340px, 92vw, 520px);
   --radius-lg: 28px;
   --radius-md: 16px;
   --radius-sm: 12px;
-  --ball-size: clamp(64px, 16vw, 88px);
+  --ball-size: clamp(58px, 14vw, 82px);
 }
 
-/* Светлая (дневная) тема — включается добавлением class="light" на <body> */
+/* Светлая (дневная) тема */
 body.light {
   --bg-page: #f0f2f5;
   --bg-card: #ffffff;
@@ -35,6 +36,7 @@ body.light {
   --accent: #6ab000;
   --accent-glow: rgba(106, 176, 0, 0.35);
   --accent-soft: rgba(106, 176, 0, 0.12);
+  --danger: #dc2626;
 }
 
 * {
@@ -64,7 +66,7 @@ body {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   overflow: hidden;
 }
 
@@ -72,12 +74,14 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
 }
 
 .logo {
-  font-size: clamp(18px, 4vw, 22px);
+  font-size: clamp(17px, 4vw, 21px);
   font-weight: 800;
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .logo span {
@@ -87,26 +91,118 @@ body {
 
 .stats {
   display: flex;
-  gap: 8px;
+  gap: 5px;
   align-items: center;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .earnings {
   background: var(--bg-item);
   color: var(--accent);
-  padding: 4px 10px;
-  border-radius: 10px;
+  padding: 4px 8px;
+  border-radius: 9px;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.icon-btn,
+.pill-btn,
+.mini-btn {
+  background: var(--bg-item);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.icon-btn {
+  width: 30px;
+  padding: 0;
+}
+
+.pill-btn.has-orders {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+
+.icon-btn:hover,
+.pill-btn:hover,
+.mini-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.db-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.db-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.db-row input,
+.db-row select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-item);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.db-row select#speedSelect {
+  flex: 0 0 64px;
+}
+
+.db-row button {
+  background: var(--bg-item);
+  color: var(--accent);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.db-row button:hover {
+  border-color: var(--accent);
+}
+
+.db-meta {
+  font-size: 11px;
+  color: var(--text-dim);
 }
 
 .ai-section {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 6px 0;
-  gap: 10px;
+  padding: 4px 0;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -134,18 +230,70 @@ body {
   color: var(--text-muted);
 }
 
+.multi-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.summary-box {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-main);
+  flex-shrink: 0;
+}
+
 .smart-notif {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 9px 12px;
   font-size: 13px;
   color: var(--text-main);
+  margin-bottom: 6px;
+}
+
+.smart-notif.active {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.slot-badge {
+  display: inline-block;
+  background: var(--accent);
+  color: #111111;
+  font-weight: 800;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+
+.clickable:hover {
+  border-color: var(--accent);
 }
 
 .orders-box {
   flex: 1;
-  min-height: 140px;
+  min-height: 130px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
@@ -167,6 +315,7 @@ body {
   background: var(--bg-item);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
+  border: 1px solid transparent;
   border-left: 3px solid var(--text-dim);
 }
 
@@ -185,10 +334,11 @@ body {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 4px;
+  gap: 8px;
 }
 
 .order-price {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--text-main);
 }
@@ -212,12 +362,13 @@ body {
 
 .quick-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
 
 .quick-actions button {
-  flex: 1;
+  flex: 1 1 28%;
   background: var(--bg-item);
   color: var(--text-main);
   border: 1px solid var(--border-color);
@@ -236,7 +387,7 @@ body {
   background: var(--bg-surface);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
-  max-height: 110px;
+  max-height: 105px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -251,6 +402,139 @@ body {
 
 .chat-msg.assistant {
   color: var(--accent);
+}
+
+.lat-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  background: var(--bg-item);
+  color: var(--text-muted);
+}
+
+/* Отдельное модальное окно «Мои заказы» */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 999;
+}
+
+.modal-window {
+  width: min(480px, 95vw);
+  max-height: 85vh;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.modal-head-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.modal-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 68vh;
+}
+
+.my-order-card {
+  background: var(--bg-item);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--text-dim);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.my-order-card.st-active {
+  border-left-color: var(--accent);
+  background: var(--bg-item-active);
+}
+
+.my-order-card.st-queued {
+  border-left-color: #f59e0b;
+}
+
+.my-order-card.st-done,
+.my-order-card.st-cancel {
+  opacity: 0.65;
+}
+
+.status-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+}
+
+.status-pill.st-active {
+  color: var(--accent);
+}
+
+.status-pill.st-queued {
+  color: #f59e0b;
+}
+
+.my-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.my-order-actions button {
+  flex: 1 1 auto;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.my-order-actions button.act-primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.my-order-actions button.act-danger {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .empty {
