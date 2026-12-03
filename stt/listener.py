@@ -31,7 +31,6 @@ def _fast_load_audio(audio_input, sr: int = 16000):
 
 gigaam.preprocess.load_audio = _fast_load_audio
 gigaam.model.load_audio = _fast_load_audio
-# --------------------------------------------------------------------------------------
 
 
 class ContinuousVoiceAssistant:
@@ -110,6 +109,15 @@ class ContinuousVoiceAssistant:
 
         return False, best_wake_score, " ".join(words[idx:]).strip()
 
+    def _apply_wake_toggle(self, cmd: DriverCommand) -> None:
+        if cmd.intent == "WAKE_WORD_OFF":
+            self.set_wake_word_mode(False)
+        elif cmd.intent == "WAKE_WORD_ON":
+            self.set_wake_word_mode(True)
+        elif cmd.intent == "COMMAND_CHAIN" and isinstance(cmd.value, list):
+            for sub in cmd.value:
+                self._apply_wake_toggle(sub)
+
     def _transcribe(self, audio: np.ndarray) -> Tuple[str, str, float]:
         t0 = time.perf_counter()
         with torch.inference_mode():
@@ -120,7 +128,7 @@ class ContinuousVoiceAssistant:
         return raw_text, norm_text, latency_ms
 
     def process_text_command(self, text: str) -> Optional[DriverCommand]:
-        """Позволяет выполнить команду напрямую из текста (например, из UI или консоли)."""
+        """Выполняет команду напрямую из текста (например, из интерфейса или консоли)."""
         now_dt = datetime.now()
         end_ts_str = now_dt.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         norm_text = RussianNumberNormalizer.normalize(text)
@@ -136,10 +144,7 @@ class ContinuousVoiceAssistant:
             min_similarity=self.cmd_similarity,
             rules=self.rules,
         )
-        if cmd.intent == "WAKE_WORD_OFF":
-            self.set_wake_word_mode(False)
-        elif cmd.intent == "WAKE_WORD_ON":
-            self.set_wake_word_mode(True)
+        self._apply_wake_toggle(cmd)
         return cmd
 
     def _process_utterance(self, audio: np.ndarray, end_ts: datetime) -> Optional[DriverCommand]:
@@ -173,7 +178,6 @@ class ContinuousVoiceAssistant:
                 )
                 return None
         else:
-            # Удаляем обращение 'Драйви' в начале фразы, если оно произнесено
             if has_wake and not remaining_text:
                 return None
             clean_text = remaining_text or norm_text
@@ -186,12 +190,7 @@ class ContinuousVoiceAssistant:
             min_similarity=self.cmd_similarity,
             rules=self.rules,
         )
-
-        if cmd.intent == "WAKE_WORD_OFF":
-            self.set_wake_word_mode(False)
-        elif cmd.intent == "WAKE_WORD_ON":
-            self.set_wake_word_mode(True)
-
+        self._apply_wake_toggle(cmd)
         return cmd
 
     def listen_forever(

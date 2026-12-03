@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drivee AI — Мои заказы</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app-shell">
+  <div class="topbar">
+    <div class="logo">drivee <span>Мои заказы</span></div>
+    <div class="stats">
+      <span class="earnings" id="earnings">0 ₽</span>
+      <button class="mini-btn" onclick="completeAll()">✓ Завершить все</button>
+    </div>
+  </div>
+
+  <div class="filters-bar" id="statusBar">Загрузка списка заказов...</div>
+
+  <div class="orders-box" id="myOrdersList">
+    <div class="empty">Вы ещё не взяли ни одного заказа</div>
+  </div>
+</div>
+
+<script>
+  if ((localStorage.getItem('drivee_theme') || 'dark') === 'light') {
+    document.body.classList.add('light');
+  }
+
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
+
+  async function myOrderAction(orderId, action, payload) {
+    await fetch(`/api/my-orders/${orderId}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    poll();
+  }
+
+  async function completeAll() {
+    await fetch('/api/my-orders/complete-all', { method: 'POST' });
+    poll();
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
+      document.getElementById('statusBar').textContent =
+        `Активных: ${data.active_my_orders_count || 0} • Всего взято: ${(data.my_orders || []).length} • ` +
+        (data.state.quiet ? 'Тихий режим' : 'На линии');
+
+      const list = data.my_orders || [];
+      const box = document.getElementById('myOrdersList');
+      if (list.length === 0) {
+        box.innerHTML = '<div class="empty">Вы ещё не взяли ни одного заказа</div>';
+        return;
+      }
+
+      const statusMap = {
+        in_progress: ['🚗 В пути', 'st-active'],
+        queued: ['⏳ В очереди', 'st-queued'],
+        completed: ['✅ Завершён', 'st-done'],
+        cancelled: ['❌ Отменён', 'st-cancel']
+      };
+      const sorted = [...list].sort((a, b) => {
+        const rank = { in_progress: 0, queued: 1, completed: 2, cancelled: 3 };
+        return (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+      });
+
+      box.innerHTML = sorted.map(o => {
+        const [stLabel, stCls] = statusMap[o.status] || [o.status, ''];
+        const isLive = o.status === 'in_progress' || o.status === 'queued';
+        const eta = o.remaining_s != null ? ` • ⏱ ${formatCountdown(o.remaining_s)}` : '';
+        const actions = isLive ? `
+          <div class="my-order-actions">
+            <button class="act-primary" onclick="myOrderAction(${o.order_id}, 'complete')">✓ Завершить</button>
+            ${o.status === 'queued' ? `<button onclick="myOrderAction(${o.order_id}, 'activate')">▶ В работу</button>` : ''}
+            <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${Math.max(50, o.price - 50)}})">-50 ₽</button>
+            <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${o.price + 50}})">+50 ₽</button>
+            <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отменить</button>
+          </div>` : '';
+        return `
+          <div class="my-order-card ${stCls}">
+            <div class="order-top">
+              <span class="order-price">#${esc(o.order_id)} — ${esc(o.price)} ₽</span>
+              <span class="status-pill ${stCls}">${stLabel}${eta}</span>
+            </div>
+            <div class="order-meta">Зоны: ${esc(o.from_zone)} → ${esc(o.to_zone)} • Подача ${esc(o.pickup_km)} км • Поездка ${esc(o.trip_km)} км</div>
+            ${actions}
+          </div>
+        `;
+      }).join('');
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  setInterval(poll, 250);
+  poll();
+</script>
+</body>
+</html>

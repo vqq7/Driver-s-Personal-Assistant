@@ -52,20 +52,19 @@ class DecisionEngine:
     THRESHOLD_MULTIPLIER: float = 1.26
     MIN_PAX_VS_REC: float = 0.78
     SMARTNOTIF_BONUS_RUB: float = 20.0
-    BID_WEIGHT: float = 0.35
+    DEADHEAD_SPEED_MPS: float = 9.0
+    DEADHEAD_FREE_KM: float = 3.0
+    DEADHEAD_WEIGHT: float = 0.35
+    DEADHEAD_MAX_SEC: float = 180.0
 
     def __init__(
         self,
         zone_demand_df: Optional[pd.DataFrame] = None,
         zone_distances_df: Optional[pd.DataFrame] = None,
         hourly_thresholds: Optional[Dict[int, float]] = None,
-        outside_city_trip_km: float = 20.0,
-        outside_city_zone_km: float = 15.0,
     ):
         self.state = DriverState()
         self.hourly_thresholds = hourly_thresholds or dict(DEFAULT_HOURLY_THRESHOLDS)
-        self.outside_city_trip_m = outside_city_trip_km * 1000.0
-        self.outside_city_zone_km = outside_city_zone_km
 
         # Скользящее окно последних 40 уникальных заказов (order_id -> cycle_hourly)
         self.recent_scores: "OrderedDict[int, float]" = OrderedDict()
@@ -152,6 +151,15 @@ class DecisionEngine:
     def _set_quiet(self, enabled: bool) -> None:
         self.set_quiet(enabled)
 
+    def _reset_all_filters(self) -> None:
+        self.state.min_price = 0
+        self.state.max_pickup_km = 30.0
+        self.state.min_hourly = 0
+        self.state.min_trip_km = 0.0
+        self.state.max_trip_km = 0.0
+        self.state.target_zone = None
+        self.state.excluded_zones.clear()
+
     def _apply_filter_payload(self, payload: Any) -> None:
         if payload is None:
             return
@@ -162,9 +170,7 @@ class DecisionEngine:
             return getattr(payload, name, default)
 
         if get_field("reset"):
-            self.state.min_price = 0
-            self.state.max_pickup_km = 30.0
-            self.state.excluded_zones.clear()
+            self._reset_all_filters()
 
         min_price = get_field("min_price")
         if min_price is not None:
@@ -180,6 +186,23 @@ class DecisionEngine:
         if max_dist is not None:
             self.state.max_pickup_km = float(max_dist)
 
+        min_hourly = get_field("min_hourly")
+        if min_hourly is not None:
+            self.state.min_hourly = int(float(min_hourly))
+
+        min_trip_km = get_field("min_trip_km")
+        if min_trip_km is not None:
+            self.state.min_trip_km = float(min_trip_km)
+
+        max_trip_km = get_field("max_trip_km")
+        if max_trip_km is not None:
+            self.state.max_trip_km = float(max_trip_km)
+
+        target_zone = get_field("target_zone")
+        if target_zone is not None:
+            tz_norm = _norm_zone(target_zone)
+            self.state.target_zone = tz_norm if tz_norm.isdigit() else None
+
         zones = get_field("excluded_zones")
         if zones is None:
             zones = get_field("exclude_zones")
@@ -191,6 +214,15 @@ class DecisionEngine:
                 if z_norm.isdigit():
                     self.state.excluded_zones.add(z_norm)
 
+        unex = get_field("unexclude_zones")
+        if unex is not None:
+            if isinstance(unex, (str, int, float)):
+                unex = [unex]
+            for z in unex:
+                z_norm = _norm_zone(z)
+                if z_norm:
+                    self.state.excluded_zones.discard(z_norm)
+
         quiet = get_field("quiet")
         if quiet is None:
             quiet = get_field("passenger_in_cabin")
@@ -198,7 +230,7 @@ class DecisionEngine:
             self._set_quiet(bool(quiet))
 
     def apply_command(self, cmd: Any) -> None:
-        """Обновляет состояние и фильтры водителя (поддерживает атомарные интенты и пакетный SET_FILTERS)."""
+        """Обновляет состояние и фильтры водителя по распознанной команде."""
         if isinstance(cmd, dict):
             intent = cmd.get("intent", "")
             val = cmd.get("value")
@@ -214,14 +246,47 @@ class DecisionEngine:
             self.state.min_price = int(float(val))
         elif intent == "SET_MAX_DIST" and val is not None:
             self.state.max_pickup_km = float(val)
+        elif intent == "SET_MIN_HOURLY" and val is not None:
+            self.state.min_hourly = int(float(val))
+        elif intent == "SET_MIN_TRIP_KM" and val is not None:
+            self.state.min_trip_km = float(val)
+        elif intent == "SET_MAX_TRIP_KM" and val is not None:
+            self.state.max_trip_km = float(val)
+        elif intent == "SET_TARGET_ZONE" and val is not None:
+            tz_norm = _norm_zone(val)
+            if tz_norm.isdigit():
+                self.state.target_zone = tz_norm
+        elif intent == "RESET_TARGET_ZONE":
+            self.state.target_zone = None
         elif intent == "EXCLUDE_ZONE" and val is not None:
             z_norm = _norm_zone(val)
             if z_norm.isdigit():
                 self.state.excluded_zones.add(z_norm)
-        elif intent == "RESET_FILTERS":
+        elif intent == "UNEXCLUDE_ZONE" and val is not None:
+            z_norm = _norm_zone(val)
+            if z_norm:
+                self.state.excluded_zones.discard(z_norm)
+        elif intent == "RESET_PRICE_FILTER":
             self.state.min_price = 0
+        elif intent == "RESET_DIST_FILTER":
             self.state.max_pickup_km = 30.0
+        elif intent == "RESET_HOURLY_FILTER":
+            self.state.min_hourly = 0
+        elif intent == "RESET_TRIP_FILTER":
+            self.state.min_trip_km = 0.0
+            self.state.max_trip_km = 0.0
+        elif intent == "RESET_ZONES_FILTER":
             self.state.excluded_zones.clear()
+        elif intent == "RESET_FILTERS":
+            self._reset_all_filters()
+        elif intent == "SET_GOAL" and val is not None:
+            self.state.shift_goal = int(float(val))
+            self.state.goal_reached_announced = self.state.earnings >= self.state.shift_goal
+        elif intent == "RESET_GOAL":
+            self.state.shift_goal = 0
+            self.state.goal_reached_announced = False
+        elif intent == "ADD_EXPENSE" and val is not None:
+            self.state.expenses += int(float(val))
         elif intent == "PASSENGER_IN" or intent == "TAKE_BREAK":
             self._set_quiet(True)
         elif intent == "PASSENGER_OUT":
@@ -253,6 +318,65 @@ class DecisionEngine:
             dist_km = self.zone_dist_lookup.get((cur_norm, str(best_zone)))
         return str(best_zone), dist_km
 
+    def get_zone_demand_level(self, zone: str, current_ts: Optional[pd.Timestamp] = None) -> Optional[float]:
+        """Возвращает оценку спроса в зоне по прошедшим интервалам."""
+        z_norm = _norm_zone(zone)
+        if not z_norm:
+            return None
+        if current_ts is not None and self.demand_lookup:
+            prev_slot = pd.Timestamp(current_ts).floor("15min") - pd.Timedelta(minutes=15)
+            d = self.demand_lookup.get((z_norm, prev_slot))
+            if d is not None and math.isfinite(d):
+                return float(d)
+        zone_stats, _ = self._get_past_demand_stats(current_ts)
+        if z_norm in zone_stats:
+            return float(zone_stats[z_norm])
+        if z_norm in DEFAULT_ZONE_DEMAND_PRIOR:
+            return float(DEFAULT_ZONE_DEMAND_PRIOR[z_norm])
+        return None
+
+    def _estimate_deadhead_seconds(self, to_zone: str, current_ts: pd.Timestamp) -> float:
+        """Оценивает время холостого переезда из зоны с низким спросом до ближайшей горячей зоны."""
+        if not self.zone_dist_lookup:
+            return 0.0
+        tz = _norm_zone(to_zone)
+        if not tz or not tz.isdigit():
+            return 0.0
+
+        zone_stats, _ = self._get_past_demand_stats(current_ts)
+        active_map = zone_stats if zone_stats else DEFAULT_ZONE_DEMAND_PRIOR
+        tz_demand = active_map.get(tz, 0.0)
+        if tz_demand >= 0.45:
+            return 0.0
+
+        hot_zones = [z for z, v in active_map.items() if str(z).isdigit() and v >= 0.7]
+        if not hot_zones:
+            return 0.0
+
+        min_dist_km: Optional[float] = None
+        for hz in hot_zones:
+            d = self.zone_dist_lookup.get((tz, str(hz)))
+            if d is not None and (min_dist_km is None or d < min_dist_km):
+                min_dist_km = d
+
+        if min_dist_km is None or min_dist_km <= self.DEADHEAD_FREE_KM:
+            return 0.0
+
+        extra_m = (min_dist_km - self.DEADHEAD_FREE_KM) * 1000.0
+        return min(self.DEADHEAD_MAX_SEC, (extra_m / self.DEADHEAD_SPEED_MPS) * self.DEADHEAD_WEIGHT)
+
+    @staticmethod
+    def estimate_bid_win_prob(pax_price: int, rec_price: int, bid: int) -> float:
+        """Оценивает вероятность принятия ставки пассажиром в зависимости от надбавки."""
+        if bid <= pax_price:
+            return 1.0
+        markup_over_pax = (bid - pax_price) / max(pax_price, 1)
+        ratio_vs_rec = bid / max(rec_price, 1)
+        prob = 0.65 * math.exp(-3.2 * markup_over_pax)
+        if ratio_vs_rec > 1.0:
+            prob *= math.exp(-4.0 * (ratio_vs_rec - 1.0))
+        return max(0.08, min(0.85, prob))
+
     def _estimate_idle_seconds(self, to_zone: str, current_ts: pd.Timestamp) -> float:
         ts = pd.Timestamp(current_ts)
         hour = int(ts.hour)
@@ -280,23 +404,6 @@ class DecisionEngine:
             factor = 357.0 / 283.0
 
         return base_mean_idle * factor
-
-    def get_zone_demand_level(self, zone: str, current_ts: Optional[pd.Timestamp] = None) -> Optional[float]:
-        """Возвращает оценку спроса в зоне по прошедшим интервалам."""
-        z_norm = _norm_zone(zone)
-        if not z_norm:
-            return None
-        if current_ts is not None and self.demand_lookup:
-            prev_slot = pd.Timestamp(current_ts).floor("15min") - pd.Timedelta(minutes=15)
-            d = self.demand_lookup.get((z_norm, prev_slot))
-            if d is not None and math.isfinite(d):
-                return float(d)
-        zone_stats, _ = self._get_past_demand_stats(current_ts)
-        if z_norm in zone_stats:
-            return float(zone_stats[z_norm])
-        if z_norm in DEFAULT_ZONE_DEMAND_PRIOR:
-            return float(DEFAULT_ZONE_DEMAND_PRIOR[z_norm])
-        return None
 
     def _effective_threshold(
         self,
@@ -363,7 +470,6 @@ class DecisionEngine:
             if trip_dist_m is None or trip_dur_s is None or pickup_m is None or pickup_m < 0:
                 return OrderDecision(oid, False, False, "ignore", pax_price, "", "Некорректные координаты/дистанция", 0.0)
 
-            from_zone = _norm_zone(order.get("from_zone", ""))
             to_zone = _norm_zone(order.get("to_zone", ""))
 
             if is_expired or oid in self.state.closed_orders:
@@ -372,7 +478,7 @@ class DecisionEngine:
             if not (60.0 <= trip_dur_s <= 4 * 3600.0 and 100.0 <= trip_dist_m <= 100_000.0):
                 return OrderDecision(oid, False, False, "ignore", pax_price, "", "Выброс по длительности или дистанции", 0.0)
 
-            # Оптимальная ставка (никогда не ниже уже предложенной пассажиром цены)
+            # Оптимальная ставка
             pax_vs_rec = pax_price / max(rec_price, 1)
             if pax_vs_rec >= 0.98:
                 bid = pax_price
@@ -381,13 +487,15 @@ class DecisionEngine:
             else:
                 bid = max(pax_price, rec_price)
 
-            # Расчёт времени подачи и ожидаемого cycle_hourly (с учётом потенциала торга)
+            # Расчёт цикла: подача по дорогам + поездка + простой + холостой возврат
             road_pickup_m = pickup_m * ROAD_FACTOR
             pickup_s = road_pickup_m / PICKUP_SPEED_MPS
             idle_s = self._estimate_idle_seconds(to_zone, ts)
+            deadhead_s = self._estimate_deadhead_seconds(to_zone, ts)
 
-            expected_price = pax_price * (1.0 - self.BID_WEIGHT) + bid * self.BID_WEIGHT
-            cycle_hourly = expected_price / ((pickup_s + trip_dur_s + idle_s) / 3600.0)
+            p_win = self.estimate_bid_win_prob(pax_price, rec_price, bid)
+            expected_price = pax_price + (bid - pax_price) * p_win
+            cycle_hourly = expected_price / ((pickup_s + trip_dur_s + idle_s + deadhead_s) / 3600.0)
             self.score_cache[oid] = cycle_hourly
 
             # Порог считаем по предыдущим уникальным заказам до учёта личных фильтров
@@ -396,6 +504,7 @@ class DecisionEngine:
 
             # Голосовые фильтры водителя
             screen_pickup_km = pickup_m / 1000.0
+            trip_km = trip_dist_m / 1000.0
             if pax_price < self.state.min_price:
                 return OrderDecision(oid, False, False, "ignore", bid, "", f"Цена {pax_price} ₽ ниже фильтра {self.state.min_price} ₽", cycle_hourly)
             if screen_pickup_km > self.state.max_pickup_km:
@@ -403,8 +512,28 @@ class DecisionEngine:
                     oid, False, False, "ignore", bid, "",
                     f"Подача {screen_pickup_km:.1f} км дальше фильтра {self.state.max_pickup_km:.1f} км", cycle_hourly
                 )
+            if self.state.min_trip_km > 0.0 and trip_km < self.state.min_trip_km:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Поездка {trip_km:.1f} км короче фильтра {self.state.min_trip_km:.1f} км", cycle_hourly
+                )
+            if self.state.max_trip_km > 0.0 and trip_km > self.state.max_trip_km:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Поездка {trip_km:.1f} км длиннее фильтра {self.state.max_trip_km:.1f} км", cycle_hourly
+                )
+            if self.state.target_zone and to_zone != self.state.target_zone:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Не по пути в целевую зону {self.state.target_zone}", cycle_hourly
+                )
             if to_zone and to_zone in self.state.excluded_zones:
                 return OrderDecision(oid, False, False, "ignore", bid, "", f"Зона {to_zone} в стоп-листе", cycle_hourly)
+            if self.state.min_hourly > 0 and cycle_hourly < self.state.min_hourly:
+                return OrderDecision(
+                    oid, False, False, "ignore", bid, "",
+                    f"Доходность {cycle_hourly:.0f} ₽/ч ниже фильтра {self.state.min_hourly} ₽/ч", cycle_hourly
+                )
 
             is_profitable = (pax_vs_rec >= self.MIN_PAX_VS_REC) and (cycle_hourly >= hour_threshold)
             if not is_profitable:

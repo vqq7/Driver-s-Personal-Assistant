@@ -2,29 +2,36 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from typing import Optional
 
 
 class FastLocalTTS:
     """
-    Локальный синтез речи (< 60 мс до старта речи).
+    Локальный синтез речи (< 60 мс до старта).
     На Windows использует SAPI5 SpVoice с резервным переключением на System.Speech / pyttsx3.
     """
 
     SVS_FLAGS_ASYNC = 1
     SVS_FLAG_PURGE_BEFORE_SPEAK = 2
+    SPEAKING_TAIL_SEC = 0.15
     _STOP_SENTINEL = object()
 
     def __init__(self, rate: int = 215):
         self.rate = rate
         self._queue: queue.Queue = queue.Queue()
         self._cancel_event = threading.Event()
+        self._speaking_active = threading.Event()
+        self._speaking_until: float = 0.0
         self._worker = threading.Thread(target=self._tts_loop, daemon=True)
         self._worker.start()
 
+    @property
+    def is_speaking(self) -> bool:
+        return self._speaking_active.is_set() or (time.monotonic() < self._speaking_until)
+
     def _sapi_rate(self) -> int:
-        # Переводим условные слова/мин (175 = норма) в шкалу SAPI5 (-10..+10)
         return max(-10, min(10, round((self.rate - 175) / 20)))
 
     def _create_win_sapi_voice(self):
@@ -34,7 +41,6 @@ class FastLocalTTS:
         except Exception:
             pass
 
-        # 1. Прямой COM SAPI.SpVoice через win32com
         try:
             import win32com.client
             voice = win32com.client.Dispatch("SAPI.SpVoice")
@@ -44,7 +50,6 @@ class FastLocalTTS:
         except Exception:
             pass
 
-        # 2. Прямой COM SAPI.SpVoice через comtypes
         try:
             import comtypes.client
             voice = comtypes.client.CreateObject("SAPI.SpVoice")
@@ -55,13 +60,11 @@ class FastLocalTTS:
             return None
 
     def _speak_with_win_sapi(self, voice, text: str) -> None:
-        # Асинхронный запуск с очисткой предыдущей недоговоренной фразы
         voice.Speak(text, self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
         while True:
             done = voice.WaitUntilDone(30)
             if done:
                 break
-            # Если пришёл стоп (тихий режим) или новая срочная фраза — немедленно прерываем текущую
             if self._cancel_event.is_set() or not self._queue.empty():
                 voice.Speak("", self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
                 break
@@ -121,6 +124,8 @@ class FastLocalTTS:
                 break
             if text is self._STOP_SENTINEL:
                 self._cancel_event.clear()
+                self._speaking_active.clear()
+                self._speaking_until = 0.0
                 if sapi_voice is not None:
                     try:
                         sapi_voice.Speak("", self.SVS_FLAGS_ASYNC | self.SVS_FLAG_PURGE_BEFORE_SPEAK)
@@ -130,6 +135,7 @@ class FastLocalTTS:
             if self._cancel_event.is_set():
                 continue
 
+            self._speaking_active.set()
             try:
                 if sapi_voice is not None:
                     self._speak_with_win_sapi(sapi_voice, text)
@@ -149,10 +155,16 @@ class FastLocalTTS:
                         self._speak_with_pyttsx3_fresh(text)
                 except Exception as exc2:
                     print(f"[TTS] Повторная ошибка озвучки: {exc2}")
+            finally:
+                self._speaking_active.clear()
+                if not self._cancel_event.is_set():
+                    self._speaking_until = time.monotonic() + self.SPEAKING_TAIL_SEC
 
     def stop(self) -> None:
-        """Немедленно прерывает текущую речь и очищает очередь озвучки (для тихого режима)."""
+        """Немедленно прерывает текущую речь и очищает очередь озвучки."""
         self._cancel_event.set()
+        self._speaking_active.clear()
+        self._speaking_until = 0.0
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
@@ -161,13 +173,13 @@ class FastLocalTTS:
         self._queue.put(self._STOP_SENTINEL)
 
     def speak(self, text: str, allow_audio: bool = True) -> str:
-        """Ставит новую фразу в очередь озвучки и возвращает real_ts старта.
-        При allow_audio=False звук не воспроизводится (тихий режим), возвращается только real_ts."""
+        """Ставит новую фразу в очередь озвучки и возвращает real_ts старта."""
         clean = " ".join(str(text or "").split())
         real_start_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         if not clean or not allow_audio:
             return real_start_ts
         self._cancel_event.clear()
+        self._speaking_until = time.monotonic() + self.SPEAKING_TAIL_SEC
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()

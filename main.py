@@ -4,7 +4,9 @@ from app.simulator import DriveeAssistantApp
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Запуск ИИ-помощника водителя Drivee")
-    parser.add_argument("--data", default="drivee_mock_shift", help="Путь к папке с CSV-файлами смены")
+    parser.add_argument("--data", default="drivee_mock_shift", help="Путь к папке с CSV-файлами базы смен")
+    parser.add_argument("--shift-id", type=int, default=None, help="ID конкретной смены из БД для проигрывания")
+    parser.add_argument("--driver-id", type=int, default=None, help="ID водителя из БД (запускает его первую смену)")
     parser.add_argument("--log", default="log.csv", help="Путь для сохранения выходного лога")
     parser.add_argument("--demand", default=None, help="Опциональный путь к историческому zone_demand.csv")
     parser.add_argument("--distances", default=None, help="Опциональный путь к zone_distances.csv")
@@ -27,6 +29,8 @@ def main() -> None:
         distances_path=args.distances,
         max_event_gap_sec=args.max_gap,
         excel_bom=not args.strict_utf8,
+        shift_id=args.shift_id,
+        driver_id=args.driver_id,
     )
     app.run(silence_threshold=args.threshold)
 

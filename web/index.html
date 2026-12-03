@@ -9,35 +9,72 @@
 <body>
 
 <div class="app-shell">
-  <!-- Верхняя панель: логотип, время смены и заработок -->
+  <!-- Верхняя панель -->
   <div class="topbar">
     <div class="logo">drivee <span>AI</span></div>
     <div class="stats">
       <span id="simTime">--:--</span>
       <span class="earnings" id="earnings">0 ₽</span>
-      <button class="theme-btn" id="themeBtn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
+      <button class="pill-btn" id="myOrdersBtn" onclick="openMyOrdersModal()" title="Управление взятыми заказами">🧾 0</button>
+      <button class="icon-btn" id="dbToggleBtn" onclick="toggleDbPanel()" title="Выбор сессии из БД">📂</button>
+      <button class="icon-btn" id="pauseBtn" onclick="togglePause()" title="Пауза / Продолжить">⏸</button>
+      <a class="icon-btn" href="/api/log.csv" download="log.csv" title="Скачать log.csv">⬇</a>
+      <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
     </div>
   </div>
 
-  <!-- Твой голосовой индикатор + статус -->
+  <!-- Панель выбора базы данных и сессии водителя -->
+  <div class="db-panel" id="dbPanel" style="display:none;">
+    <div class="db-row">
+      <input id="dbDirInput" type="text" placeholder="Папка БД с CSV (напр. real_shift_15m)">
+      <button onclick="loadDbFolder()">Открыть БД</button>
+    </div>
+    <div class="db-row">
+      <input id="sessionSearch" type="text" placeholder="Поиск: shift_id, driver_id или зона" oninput="loadSessions()">
+      <select id="speedSelect" onchange="changeSpeed()" title="Скорость проигрывания">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="2">2x</option>
+        <option value="5">5x</option>
+        <option value="10">10x</option>
+      </select>
+    </div>
+    <div class="db-row">
+      <select id="sessionSelect"></select>
+      <button onclick="startSelectedSession()">▶ Тест</button>
+      <button onclick="restartSession()" title="Перезапустить сессию с начала">↻</button>
+    </div>
+    <div class="db-meta" id="dbMeta">Сессии загружаются...</div>
+  </div>
+
+  <!-- Голосовой индикатор и статус -->
   <div class="ai-section">
     <div class="ai-decor0" id="voiceBall"></div>
     <div class="ai-caption" id="lastSpeech">Слушаю команды водителя...</div>
   </div>
 
-  <!-- Активные голосовые фильтры -->
+  <!-- Активные фильтры и текущая сессия -->
   <div class="filters-bar" id="filtersBar">Фильтры: по умолчанию</div>
 
-  <!-- Смарт-уведомления (если есть) -->
+  <!-- Баннер при нескольких активных заказах -->
+  <div class="multi-banner" id="multiBanner" style="display:none;" onclick="openMyOrdersModal()">
+    <span id="multiBannerText">📋 Активных заказов: 0</span>
+    <span>Управлять →</span>
+  </div>
+
+  <!-- Карточка итогов смены -->
+  <div class="summary-box" id="summaryBox" style="display:none;"></div>
+
+  <!-- Смарт-уведомления -->
   <div id="notifsBox"></div>
 
   <!-- Живая лента заказов -->
   <div class="orders-box" id="ordersBox">
-    <h2>ЛЕНТА ЗАКАЗОВ</h2>
+    <h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ИЛИ НАЗОВИТЕ № ДЛЯ ВЫБОРА)</h2>
     <div class="empty">Ожидание заказов...</div>
   </div>
 
-  <!-- Быстрые кнопки-команды для страховки на демо -->
+  <!-- Быстрые кнопки управления -->
   <div class="quick-actions">
     <button onclick="sendCmd('прими')">✓ Принять</button>
     <button onclick="sendCmd('дальше')">✕ Пропустить</button>
@@ -49,11 +86,41 @@
   <div class="chat-box" id="chatBox"></div>
 </div>
 
+<!-- Отдельное окно управления взятыми заказами -->
+<div class="modal-backdrop" id="myOrdersModal" style="display:none;" onclick="if(event.target===this) closeMyOrdersModal()">
+  <div class="modal-window">
+    <div class="modal-header">
+      <div class="modal-title">🧾 Мои заказы (<span id="modalActiveCount">0</span>)</div>
+      <div class="modal-head-actions">
+        <button class="mini-btn" onclick="openStandaloneMyOrders()" title="Открыть в отдельном окне браузера">↗ В окне</button>
+        <button class="mini-btn" onclick="completeAllMyOrders()" title="Завершить все активные">✓ Все</button>
+        <button class="icon-btn" onclick="closeMyOrdersModal()" title="Закрыть">✕</button>
+      </div>
+    </div>
+    <div class="modal-body" id="myOrdersList">
+      <div class="empty">Вы ещё не взяли ни одного заказа</div>
+    </div>
+  </div>
+</div>
+
 <script>
   const ball = document.getElementById('voiceBall');
-  let lastStateHash = '';
-
   const themeBtn = document.getElementById('themeBtn');
+  let lastStateHash = '';
+  let isPaused = false;
+  let dbInitialized = false;
+  let lastActiveMyCount = 0;
+
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
 
   function applyTheme(theme) {
     const isLight = theme === 'light';
@@ -67,9 +134,146 @@
     applyTheme(next);
   }
 
-  // Восстанавливаем сохранённую тему при открытии страницы
   applyTheme(localStorage.getItem('drivee_theme') || 'dark');
 
+  function openMyOrdersModal() {
+    document.getElementById('myOrdersModal').style.display = 'flex';
+  }
+
+  function closeMyOrdersModal() {
+    document.getElementById('myOrdersModal').style.display = 'none';
+  }
+
+  function openStandaloneMyOrders() {
+    window.open('/my-orders', 'DriveeMyOrders', 'width=460,height=700,resizable=yes,scrollbars=yes');
+  }
+
+  function toggleDbPanel() {
+    const panel = document.getElementById('dbPanel');
+    const isHidden = panel.style.display === 'none';
+    panel.style.display = isHidden ? 'flex' : 'none';
+    if (isHidden) {
+      loadSessions();
+    }
+  }
+
+  async function selectOrder(orderId) {
+    await fetch('/api/order/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_id: orderId })
+    });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function myOrderAction(orderId, action, payload) {
+    await fetch(`/api/my-orders/${orderId}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function completeAllMyOrders() {
+    await fetch('/api/my-orders/complete-all', { method: 'POST' });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function loadSessions() {
+    try {
+      const q = document.getElementById('sessionSearch').value.trim();
+      const res = await fetch('/api/sessions?limit=150&q=' + encodeURIComponent(q));
+      const data = await res.json();
+
+      const dirInput = document.getElementById('dbDirInput');
+      if (!dbInitialized || !dirInput.value.trim()) {
+        dirInput.value = data.data_dir || '';
+        dbInitialized = true;
+      }
+
+      const sel = document.getElementById('sessionSelect');
+      const items = data.sessions || [];
+      if (items.length === 0) {
+        sel.innerHTML = '<option value="">Сессии не найдены</option>';
+      } else {
+        sel.innerHTML = items.map(s => {
+          const isCur = s.shift_id === data.selected_shift_id;
+          const timePart = s.start_ts ? s.start_ts.slice(5, 16) : '';
+          const evPart = s.events_count != null ? `${s.events_count} соб.` : `${s.duration_min} мин`;
+          const drvPart = s.driver_id != null ? `Вод. #${s.driver_id}` : 'Водитель';
+          const zonePart = s.zone ? ` • з.${s.zone}` : '';
+          return `<option value="${esc(s.shift_id)}" ${isCur ? 'selected' : ''}>Смена #${esc(s.shift_id)} • ${drvPart}${zonePart} (${timePart}, ${evPart})</option>`;
+        }).join('');
+      }
+
+      document.getElementById('dbMeta').textContent =
+        `БД: ${data.data_dir} • Найдено сессий: ${data.total} • Активна: #${data.selected_shift_id ?? '—'}`;
+      document.getElementById('speedSelect').value = String(data.playback_speed || 1);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function loadDbFolder() {
+    const folder = document.getElementById('dbDirInput').value.trim();
+    if (!folder) return;
+    const res = await fetch('/api/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data_dir: folder })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      document.getElementById('dbMeta').textContent = 'Не найден orders.csv в папке: ' + folder;
+      return;
+    }
+    lastStateHash = '';
+    await loadSessions();
+    pollState();
+  }
+
+  async function startSelectedSession() {
+    const sid = document.getElementById('sessionSelect').value;
+    if (!sid) return;
+    await fetch('/api/session/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shift_id: parseInt(sid, 10) })
+    });
+    lastStateHash = '';
+    await loadSessions();
+    pollState();
+  }
+
+  async function restartSession() {
+    await fetch('/api/session/restart', { method: 'POST' });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function togglePause() {
+    const res = await fetch('/api/pause', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: !isPaused })
+    });
+    const data = await res.json();
+    isPaused = !!data.paused;
+    document.getElementById('pauseBtn').textContent = isPaused ? '▶' : '⏸';
+  }
+
+  async function changeSpeed() {
+    const speed = parseFloat(document.getElementById('speedSelect').value);
+    await fetch('/api/speed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ speed })
+    });
+  }
 
   async function sendCmd(text) {
     await fetch('/api/command', {
@@ -79,18 +283,62 @@
     });
   }
 
+  function renderMyOrders(list) {
+    const container = document.getElementById('myOrdersList');
+    if (!list || list.length === 0) {
+      container.innerHTML = '<div class="empty">Вы ещё не взяли ни одного заказа</div>';
+      return;
+    }
+    const statusMap = {
+      in_progress: ['🚗 В пути', 'st-active'],
+      queued: ['⏳ В очереди', 'st-queued'],
+      completed: ['✅ Завершён', 'st-done'],
+      cancelled: ['❌ Отменён', 'st-cancel']
+    };
+    const sorted = [...list].sort((a, b) => {
+      const rank = { in_progress: 0, queued: 1, completed: 2, cancelled: 3 };
+      return (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+    });
+    container.innerHTML = sorted.map(o => {
+      const [stLabel, stCls] = statusMap[o.status] || [o.status, ''];
+      const isLive = o.status === 'in_progress' || o.status === 'queued';
+      const eta = o.remaining_s != null ? ` • ⏱ ${formatCountdown(o.remaining_s)}` : '';
+      const actions = isLive ? `
+        <div class="my-order-actions">
+          <button class="act-primary" onclick="myOrderAction(${o.order_id}, 'complete')">✓ Завершить</button>
+          ${o.status === 'queued' ? `<button onclick="myOrderAction(${o.order_id}, 'activate')">▶ В работу</button>` : ''}
+          <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${Math.max(50, o.price - 50)}})">-50 ₽</button>
+          <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${o.price + 50}})">+50 ₽</button>
+          <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отменить</button>
+        </div>` : '';
+      return `
+        <div class="my-order-card ${stCls}">
+          <div class="order-top">
+            <span class="order-price">#${esc(o.order_id)} — ${esc(o.price)} ₽</span>
+            <span class="status-pill ${stCls}">${stLabel}${eta}</span>
+          </div>
+          <div class="order-meta">Зоны: ${esc(o.from_zone)} → ${esc(o.to_zone)} • Подача ${esc(o.pickup_km)} км • Поездка ${esc(o.trip_km)} км</div>
+          ${actions}
+        </div>
+      `;
+    }).join('');
+  }
+
   async function pollState() {
     try {
       const res = await fetch('/api/state');
       const data = await res.json();
 
-      // 1. Плавная пульсация твоего шарика от голоса
       ball.style.transform = `scale(${1 + (data.volume || 0)})`;
 
-      // Чтобы не перерисовывать DOM лишний раз, проверяем изменения
       const stateHash = JSON.stringify({
         ts: data.sim_ts,
+        sid: data.selected_shift_id,
+        paused: data.paused,
         active: data.active_order_id,
+        rem: data.ride_remaining_s,
+        sum: data.shift_summary,
+        my: data.my_orders,
         cards: data.feed_cards,
         notifs: data.smart_notifs,
         log: data.event_log,
@@ -99,58 +347,124 @@
       if (stateHash === lastStateHash) return;
       lastStateHash = stateHash;
 
-      // 2. Шапка и фильтры
-      document.getElementById('simTime').textContent = data.sim_ts || '--:--';
+      isPaused = !!data.paused;
+      document.getElementById('pauseBtn').textContent = isPaused ? '▶' : '⏸';
+      document.getElementById('simTime').textContent =
+        (data.sim_ts ? data.sim_ts.slice(11) : '--:--') + (isPaused ? ' ⏸' : '');
       document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
 
+      const activeMy = data.active_my_orders_count || 0;
+      const myBtn = document.getElementById('myOrdersBtn');
+      myBtn.textContent = `🧾 ${activeMy}`;
+      myBtn.classList.toggle('has-orders', activeMy > 0);
+      document.getElementById('modalActiveCount').textContent = String(activeMy);
+      renderMyOrders(data.my_orders || []);
+
+      const multiBanner = document.getElementById('multiBanner');
+      if (activeMy >= 2) {
+        multiBanner.style.display = 'flex';
+        document.getElementById('multiBannerText').textContent = `📋 Взято заказов: ${activeMy}`;
+        if (lastActiveMyCount < 2) {
+          openMyOrdersModal();
+        }
+      } else {
+        multiBanner.style.display = 'none';
+      }
+      lastActiveMyCount = activeMy;
+
       const f = [];
+      if (data.selected_shift_id != null) {
+        const drv = data.selected_driver_id != null ? `/вод.${data.selected_driver_id}` : '';
+        f.push(`сессия #${data.selected_shift_id}${drv}`);
+      }
       if (data.state.min_price) f.push(`от ${data.state.min_price} ₽`);
+      if (data.state.min_hourly) f.push(`от ${data.state.min_hourly} ₽/ч`);
       if (data.state.max_pickup_km && data.state.max_pickup_km < 30) f.push(`подача ≤ ${data.state.max_pickup_km} км`);
-      if (data.state.excluded_zones.length) f.push(`исключены зоны: ${data.state.excluded_zones.join(', ')}`);
-      if (data.state.quiet) f.push('тихий режим (без звука)');
-      document.getElementById('filtersBar').textContent = f.length ? `Фильтры: ${f.join(' • ')}` : 'Фильтры: не заданы';
-      document.getElementById('resumeBtn').style.display = data.state.quiet ? '' : 'none';
+      if (data.state.min_trip_km) f.push(`путь ≥ ${data.state.min_trip_km} км`);
+      if (data.state.max_trip_km) f.push(`путь ≤ ${data.state.max_trip_km} км`);
+      if (data.state.target_zone) f.push(`домой: з.${data.state.target_zone}`);
+      if (data.state.excluded_zones.length) f.push(`кроме зон: ${data.state.excluded_zones.join(', ')}`);
+      if (data.state.shift_goal) {
+        const pct = Math.min(100, Math.round((data.state.earnings * 100) / data.state.shift_goal));
+        f.push(`🎯 ${data.state.earnings}/${data.state.shift_goal} ₽ (${pct}%)`);
+      }
+      if (data.state.expenses) f.push(`расходы ${data.state.expenses} ₽`);
+      if (data.state.quiet) f.push('тихий режим');
+      document.getElementById('filtersBar').textContent = f.length ? f.join(' • ') : 'Фильтры: не заданы';
 
-      // 3. Смарт-уведомления
+      const resumeBtn = document.getElementById('resumeBtn');
+      if (data.state.quiet) {
+        resumeBtn.style.display = '';
+        resumeBtn.textContent = data.ride_remaining_s != null
+          ? `🔊 На линию (${formatCountdown(data.ride_remaining_s)})`
+          : '🔊 На линию';
+      } else {
+        resumeBtn.style.display = 'none';
+      }
+
+      const summaryBox = document.getElementById('summaryBox');
+      if (data.shift_summary) {
+        const sm = data.shift_summary;
+        const missedPart = sm.best_missed
+          ? ` • Упущен: #${esc(sm.best_missed.order_id)} (${esc(sm.best_missed.price)} ₽, ${esc(sm.best_missed.score_hourly)} ₽/ч)`
+          : '';
+        summaryBox.style.display = 'block';
+        const expPart = sm.expenses ? ` • Чистыми: ${esc(sm.net_profit)} ₽ (расх. ${esc(sm.expenses)} ₽)` : '';
+        summaryBox.innerHTML =
+          `<b>Итоги смены:</b> ${esc(sm.earnings)} ₽ (${esc(sm.rides_count)} поездок, ~${esc(sm.hourly_rate)} ₽/ч)${expPart}<br>` +
+          `В поездках: ${esc(sm.ride_minutes)} мин • Простой: ${esc(sm.idle_minutes)} мин${missedPart}`;
+      } else {
+        summaryBox.style.display = 'none';
+      }
+
       const notifsBox = document.getElementById('notifsBox');
-      notifsBox.innerHTML = (data.smart_notifs || []).map(n => `
-        <div class="smart-notif">
-          ⚡ Смарт-заказ #${n.order_id}: <b>${n.price} ₽</b> (подача ${n.pickup_km} км, поездка ${n.trip_km} км)
-        </div>
-      `).join('');
+      notifsBox.innerHTML = (data.smart_notifs || []).map(n => {
+        const isActive = n.order_id === data.active_order_id;
+        return `
+          <div class="smart-notif clickable ${isActive ? 'active' : ''}" onclick="selectOrder(${n.order_id})">
+            <span class="slot-badge">№${esc(n.slot)}</span>
+            ⚡ Смарт #${esc(n.order_id)}: <b>${esc(n.price)} ₽</b> (${esc(n.pickup_km)} км → з.${esc(n.to_zone)})
+            ${isActive ? ' • 🎯 Выбран' : ''}
+          </div>
+        `;
+      }).join('');
 
-      // 4. Лента заказов
       const ordersBox = document.getElementById('ordersBox');
       if (!data.feed_cards || data.feed_cards.length === 0) {
         ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2><div class="empty">Нет активных заказов в ленте</div>';
       } else {
-        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2>' + data.feed_cards.map(c => {
+        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ИЛИ НАЗОВИТЕ №)</h2>' + data.feed_cards.map(c => {
           const isActive = c.order_id === data.active_order_id;
-          const cls = `order-item ${isActive ? 'active' : ''} ${c.profitable ? 'profitable' : 'unprofitable'}`;
+          const cls = `order-item clickable ${isActive ? 'active' : ''} ${c.profitable ? 'profitable' : 'unprofitable'}`;
           return `
-            <div class="${cls}">
+            <div class="${cls}" onclick="selectOrder(${c.order_id})">
               <div class="order-top">
-                <span class="order-price">${c.price} ₽ ${c.recommended_bid && c.recommended_bid !== c.price ? `<small>(рек. ${c.recommended_bid} ₽)</small>` : ''}</span>
-                <span class="order-score">${c.score_hourly} ₽/ч</span>
+                <span class="order-price">
+                  <span class="slot-badge">№${esc(c.slot)}</span>
+                  ${esc(c.price)} ₽ ${c.recommended_bid && c.recommended_bid !== c.price ? `<small>(рек. ${esc(c.recommended_bid)} ₽)</small>` : ''}
+                </span>
+                <span class="order-score">${esc(c.score_hourly)} ₽/ч</span>
               </div>
-              <div class="order-meta">Подача: ${c.pickup_km} км • Поездка: ${c.trip_km} км • Зоны: ${c.from_zone} → ${c.to_zone}</div>
-              <div class="order-reason">${isActive ? '🎙 Активен для голоса • ' : ''}${c.reason}</div>
+              <div class="order-meta">Подача: ${esc(c.pickup_km)} км • Поездка: ${esc(c.trip_km)} км • Зоны: ${esc(c.from_zone)} → ${esc(c.to_zone)}</div>
+              <div class="order-reason">${isActive ? '🎯 Выбран для голоса • ' : ''}${esc(c.reason)}</div>
             </div>
           `;
         }).join('');
       }
 
-      // 5. Лог диалога
       const chatBox = document.getElementById('chatBox');
       const logs = (data.event_log || []).slice(-6).reverse();
       if (logs.length > 0) {
         document.getElementById('lastSpeech').textContent = logs[0].text;
       }
-      chatBox.innerHTML = logs.map(m => `
-        <div class="chat-msg ${m.speaker}">
-          <b>${m.speaker === 'driver' ? 'Водитель' : 'Drivee AI'}:</b> ${m.text}
-        </div>
-      `).join('');
+      chatBox.innerHTML = logs.map(m => {
+        const lat = m.latency_ms != null ? ` <span class="lat-badge">⚡ ${esc(m.latency_ms)} мс</span>` : '';
+        return `
+          <div class="chat-msg ${esc(m.speaker)}">
+            <b>${m.speaker === 'driver' ? 'Водитель' : 'Drivee AI'}:</b> ${esc(m.text)}${lat}
+          </div>
+        `;
+      }).join('');
 
     } catch (e) {
       console.error(e);
