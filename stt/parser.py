@@ -82,6 +82,18 @@ class CommandValidator:
                 cmd.error_code = "GOAL_OUT_OF_RANGE"
                 cmd.error_message = f"Цель от {rules.min_goal_rub} до {rules.max_goal_rub} рублей"
 
+        elif cmd.intent == "MSG_PASSENGER_ETA":
+            if not isinstance(val, (int, float)) or not (1 <= val <= 60):
+                cmd.is_valid = False
+                cmd.error_code = "ETA_OUT_OF_RANGE"
+                cmd.error_message = "Время прибытия от 1 до 60 минут"
+
+        elif cmd.intent == "MSG_PASSENGER_TEXT":
+            if not isinstance(val, str) or not val.strip():
+                cmd.is_valid = False
+                cmd.error_code = "EMPTY_MESSAGE"
+                cmd.error_message = "Назовите текст сообщения пассажиру"
+
         elif cmd.intent == "ADD_EXPENSE":
             if not isinstance(val, (int, float)) or not (rules.min_expense_rub <= val <= rules.max_expense_rub):
                 cmd.is_valid = False
@@ -175,6 +187,7 @@ class FuzzyCommandParser:
         "SET_MIN_PRICE", "SET_MAX_DIST", "SET_MIN_HOURLY",
         "SET_MIN_TRIP_KM", "SET_MAX_TRIP_KM", "SET_TARGET_ZONE",
         "EXCLUDE_ZONE", "UNEXCLUDE_ZONE",
+        "EXCLUDE_OUTSIDE_CITY", "ALLOW_OUTSIDE_CITY",
     }
 
     CONNECTOR_SPLIT_RE = re.compile(
@@ -186,6 +199,7 @@ class FuzzyCommandParser:
         r"только\s+от|минимум\b|минималка\b|не\s+дешевле|не\s+меньше|цена\s+от|доходность\b|"
         r"поездка\b|маршрут\b|короткие\b|длинные\b|не\s+длиннее|не\s+короче|"
         r"домой\s+в|только\s+в\s+зону|целевая\s+зона|"
+        r"в\s+область|без\s+области|без\s+пригорода|только\s+по\s+городу|верни\s+область|"
         r"исключи\b|убери\s+зону|кроме\s+зоны|без\s+зоны|без\s+\d+\s+зоны|верни\s+зону|"
         r"цель\s+\d|план\s+\d))"
     )
@@ -218,6 +232,12 @@ class FuzzyCommandParser:
         r"^(?:сравни|что\s+лучше|какой\s+лучше)\s+(?:заказ\s+)?(\d{1,2})(?:\s+заказ\w*)?\s+(?:и|или|с)\s+(?:заказ\s+)?(\d{1,2})(?:\s+заказ\w*)?$"
     )
 
+    FREE_MESSAGE_RE = re.compile(
+        r"^(?:напиши|написать|отправь|отправить|передай|передать|скажи|сообщи|сообщение)\s+"
+        r"(?:сообщение\s+)?(?:пассажиру|клиенту)(?:\s+что)?\s+(.+)$",
+        re.IGNORECASE,
+    )
+
     @classmethod
     def _is_dist_unit(cls, unit: str) -> bool:
         return bool(unit) and any(unit.startswith(p) for p in cls.DIST_UNITS)
@@ -241,6 +261,35 @@ class FuzzyCommandParser:
         template_str = (cleaned[:num_match.start()] + " {num} " + cleaned[num_match.end():]).strip()
         template_str = re.sub(r"\s+", " ", template_str)
         return raw_val, unit, template_str
+
+    @classmethod
+    def _try_parse_free_message(
+        cls,
+        clean_text: str,
+        raw_text: str,
+        driver_end_ts: str,
+        stt_latency_ms: float,
+        rules: ValidationRules,
+    ) -> Optional[DriverCommand]:
+        """Извлекает произвольный текст сообщения пассажиру вида 'напиши пассажиру ...'."""
+        cleaned = re.sub(r"\s+", " ", clean_text.strip())
+        m = cls.FREE_MESSAGE_RE.match(cleaned)
+        if not m:
+            return None
+        body = m.group(1).strip(" ,.;:-")
+        if not body:
+            return None
+        cmd = DriverCommand(
+            intent="MSG_PASSENGER_TEXT",
+            value=body,
+            confidence=96.0,
+            matched_template="напиши пассажиру {text}",
+            raw_text=raw_text,
+            clean_text=clean_text,
+            driver_end_ts=driver_end_ts,
+            stt_latency_ms=stt_latency_ms,
+        )
+        return CommandValidator.validate(cmd, rules)
 
     @classmethod
     def _try_parse_two_number_command(
@@ -301,6 +350,10 @@ class FuzzyCommandParser:
         min_similarity: float,
         rules: ValidationRules,
     ) -> DriverCommand:
+        free_msg = cls._try_parse_free_message(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
+        if free_msg is not None:
+            return free_msg
+
         two_num = cls._try_parse_two_number_command(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
         if two_num is not None:
             return two_num
@@ -430,6 +483,10 @@ class FuzzyCommandParser:
                 filters.setdefault("excluded_zones", []).append(sub.value)
             elif sub.intent == "UNEXCLUDE_ZONE" and isinstance(sub.value, int):
                 filters.setdefault("unexclude_zones", []).append(sub.value)
+            elif sub.intent == "EXCLUDE_OUTSIDE_CITY":
+                filters["exclude_outside_city"] = True
+            elif sub.intent == "ALLOW_OUTSIDE_CITY":
+                filters["exclude_outside_city"] = False
             else:
                 return None
 
@@ -503,6 +560,12 @@ class FuzzyCommandParser:
     ) -> DriverCommand:
         if rules is None:
             rules = ValidationRules()
+
+        # Свободное сообщение пассажиру целиком сохраняет союзы внутри текста (кроме явного перехода к звонку/действию)
+        if not re.search(r"\s+(?:и|потом|затем)\s+(?:позвони|набери|сбрось|положи|заверши|отмени)\b", clean_text, re.IGNORECASE):
+            free_msg = cls._try_parse_free_message(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)
+            if free_msg is not None:
+                return free_msg
 
         # Двухчисловые атомарные команды ("сравни 1 и 2", "на 2 ставь 540") проверяются до разбиения по союзам
         two_num = cls._try_parse_two_number_command(clean_text, raw_text, driver_end_ts, stt_latency_ms, rules)

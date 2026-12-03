@@ -53,18 +53,22 @@ class DecisionEngine:
     MIN_PAX_VS_REC: float = 0.78
     SMARTNOTIF_BONUS_RUB: float = 20.0
     DEADHEAD_SPEED_MPS: float = 9.0
-    DEADHEAD_FREE_KM: float = 3.0
-    DEADHEAD_WEIGHT: float = 0.35
-    DEADHEAD_MAX_SEC: float = 180.0
+    DEADHEAD_FREE_KM: float = 6.0
+    DEADHEAD_WEIGHT: float = 0.25
+    DEADHEAD_MAX_SEC: float = 90.0
 
     def __init__(
         self,
         zone_demand_df: Optional[pd.DataFrame] = None,
         zone_distances_df: Optional[pd.DataFrame] = None,
         hourly_thresholds: Optional[Dict[int, float]] = None,
+        outside_city_trip_km: float = 20.0,
+        outside_city_zone_km: float = 15.0,
     ):
         self.state = DriverState()
         self.hourly_thresholds = hourly_thresholds or dict(DEFAULT_HOURLY_THRESHOLDS)
+        self.outside_city_trip_m = outside_city_trip_km * 1000.0
+        self.outside_city_zone_km = outside_city_zone_km
 
         # Скользящее окно последних 40 уникальных заказов (order_id -> cycle_hourly)
         self.recent_scores: "OrderedDict[int, float]" = OrderedDict()
@@ -158,6 +162,7 @@ class DecisionEngine:
         self.state.min_trip_km = 0.0
         self.state.max_trip_km = 0.0
         self.state.target_zone = None
+        self.state.exclude_outside_city = False
         self.state.excluded_zones.clear()
 
     def _apply_filter_payload(self, payload: Any) -> None:
@@ -202,6 +207,10 @@ class DecisionEngine:
         if target_zone is not None:
             tz_norm = _norm_zone(target_zone)
             self.state.target_zone = tz_norm if tz_norm.isdigit() else None
+
+        excl_out = get_field("exclude_outside_city")
+        if excl_out is not None:
+            self.state.exclude_outside_city = bool(excl_out)
 
         zones = get_field("excluded_zones")
         if zones is None:
@@ -258,6 +267,10 @@ class DecisionEngine:
                 self.state.target_zone = tz_norm
         elif intent == "RESET_TARGET_ZONE":
             self.state.target_zone = None
+        elif intent == "EXCLUDE_OUTSIDE_CITY":
+            self.state.exclude_outside_city = True
+        elif intent == "ALLOW_OUTSIDE_CITY":
+            self.state.exclude_outside_city = False
         elif intent == "EXCLUDE_ZONE" and val is not None:
             z_norm = _norm_zone(val)
             if z_norm.isdigit():
@@ -292,15 +305,44 @@ class DecisionEngine:
         elif intent == "PASSENGER_OUT":
             self._set_quiet(False)
 
+    def is_outside_city(self, from_zone: str, to_zone: str, trip_distance_m: float) -> bool:
+        """Определяет поездку в область по длине маршрута (> 20 км), дистанции между зонами (> 15 км) или зоне other."""
+        fz = _norm_zone(from_zone)
+        tz = _norm_zone(to_zone)
+        if tz == "other" or fz == "other":
+            return True
+        if trip_distance_m > self.outside_city_trip_m:
+            return True
+        if fz and tz and fz != tz:
+            z_dist = self.zone_dist_lookup.get((fz, tz))
+            if z_dist is not None and z_dist > self.outside_city_zone_km:
+                return True
+        return False
+
+    def _get_recent_demand_map(self, current_ts: Optional[pd.Timestamp]) -> Dict[str, float]:
+        """Возвращает спрос по зонам за последний завершённый 15-минутный слот (или последний час)."""
+        if self._demand_df is not None and len(self._demand_df) > 0 and current_ts is not None:
+            cur_slot = pd.Timestamp(current_ts).floor("15min")
+            prev_slot = cur_slot - pd.Timedelta(minutes=15)
+            recent = self._demand_df[self._demand_df["slot_start"] == prev_slot]
+            if len(recent) >= 3:
+                return recent.groupby("zone")["demand_ratio"].median().to_dict()
+            hour_ago = cur_slot - pd.Timedelta(minutes=60)
+            window = self._demand_df[(self._demand_df["slot_start"] >= hour_ago) & (self._demand_df["slot_start"] < cur_slot)]
+            if len(window) >= 3:
+                return window.groupby("zone")["demand_ratio"].median().to_dict()
+        zone_stats, _ = self._get_past_demand_stats(current_ts)
+        return zone_stats if zone_stats else dict(DEFAULT_ZONE_DEMAND_PRIOR)
+
     def recommend_best_zone(
         self,
         current_zone: Optional[str] = None,
         current_ts: Optional[pd.Timestamp] = None,
     ) -> Tuple[Optional[str], Optional[float]]:
-        """Находит лучшую зону по спросу и расстояние до неё."""
-        zone_stats, _ = self._get_past_demand_stats(current_ts)
+        """Находит лучшую зону с учётом актуального спроса за последний слот и расстояния от водителя."""
+        active_demand = self._get_recent_demand_map(current_ts)
         numeric_demand = {
-            z: v for z, v in zone_stats.items()
+            str(z): float(v) for z, v in active_demand.items()
             if str(z).isdigit() and str(z) not in self.state.excluded_zones
         }
         if not numeric_demand:
@@ -311,11 +353,24 @@ class DecisionEngine:
         if not numeric_demand:
             return None, None
 
-        best_zone = max(numeric_demand, key=numeric_demand.get)
-        dist_km = None
         cur_norm = _norm_zone(current_zone)
-        if cur_norm and cur_norm != str(best_zone):
-            dist_km = self.zone_dist_lookup.get((cur_norm, str(best_zone)))
+        if not cur_norm or not self.zone_dist_lookup:
+            best_zone = max(numeric_demand, key=numeric_demand.get)
+            dist_km = self.zone_dist_lookup.get((cur_norm, best_zone)) if (cur_norm and cur_norm != best_zone) else None
+            return str(best_zone), dist_km
+
+        # Учитываем и силу спроса, и затраты на холостой переезд до зоны
+        def _zone_score(z: str) -> float:
+            dem = numeric_demand[z]
+            if z == cur_norm:
+                return dem
+            d = self.zone_dist_lookup.get((cur_norm, z))
+            if d is None:
+                return dem * 0.6
+            return dem / (1.0 + d / 5.0)
+
+        best_zone = max(numeric_demand, key=_zone_score)
+        dist_km = 0.0 if best_zone == cur_norm else self.zone_dist_lookup.get((cur_norm, best_zone))
         return str(best_zone), dist_km
 
     def get_zone_demand_level(self, zone: str, current_ts: Optional[pd.Timestamp] = None) -> Optional[float]:
@@ -395,13 +450,13 @@ class DecisionEngine:
             return base_mean_idle
 
         if demand >= 1.5:
-            factor = 198.0 / 283.0
+            factor = 0.86
         elif demand >= 1.0:
-            factor = 1.0
+            factor = 0.96
         elif demand >= 0.7:
-            factor = 305.0 / 283.0
+            factor = 1.04
         else:
-            factor = 357.0 / 283.0
+            factor = 1.15
 
         return base_mean_idle * factor
 
@@ -470,6 +525,7 @@ class DecisionEngine:
             if trip_dist_m is None or trip_dur_s is None or pickup_m is None or pickup_m < 0:
                 return OrderDecision(oid, False, False, "ignore", pax_price, "", "Некорректные координаты/дистанция", 0.0)
 
+            from_zone = _norm_zone(order.get("from_zone", ""))
             to_zone = _norm_zone(order.get("to_zone", ""))
 
             if is_expired or oid in self.state.closed_orders:
@@ -529,6 +585,8 @@ class DecisionEngine:
                 )
             if to_zone and to_zone in self.state.excluded_zones:
                 return OrderDecision(oid, False, False, "ignore", bid, "", f"Зона {to_zone} в стоп-листе", cycle_hourly)
+            if self.state.exclude_outside_city and self.is_outside_city(from_zone, to_zone, trip_dist_m):
+                return OrderDecision(oid, False, False, "ignore", bid, "", "Поездка в область (фильтр водителя)", cycle_hourly)
             if self.state.min_hourly > 0 and cycle_hourly < self.state.min_hourly:
                 return OrderDecision(
                     oid, False, False, "ignore", bid, "",

@@ -56,6 +56,12 @@
   <!-- Активные фильтры и текущая сессия -->
   <div class="filters-bar" id="filtersBar">Фильтры: по умолчанию</div>
 
+  <!-- Баннер активного звонка пассажиру -->
+  <div class="call-banner" id="callBanner" style="display:none;">
+    <span id="callBannerText">📞 Звонок пассажиру...</span>
+    <button onclick="hangupPassenger()">📵 Сбросить</button>
+  </div>
+
   <!-- Баннер при нескольких активных заказах -->
   <div class="multi-banner" id="multiBanner" style="display:none;" onclick="openMyOrdersModal()">
     <span id="multiBannerText">📋 Активных заказов: 0</span>
@@ -79,11 +85,39 @@
     <button onclick="sendCmd('прими')">✓ Принять</button>
     <button onclick="sendCmd('дальше')">✕ Пропустить</button>
     <button onclick="sendCmd('рекомендованную')">₽ Ставка</button>
+    <button id="paxContactBtn" style="display:none;" onclick="openPassengerModal()">📞 Пассажир</button>
     <button id="resumeBtn" style="display:none;" onclick="sendCmd('пассажир вышел')">🔊 На линию</button>
   </div>
 
   <!-- Мини-чат диалога -->
   <div class="chat-box" id="chatBox"></div>
+</div>
+
+<!-- Окно связи с пассажиром (звонок и сообщения) -->
+<div class="modal-backdrop" id="passengerModal" style="display:none;" onclick="if(event.target===this) closePassengerModal()">
+  <div class="modal-window">
+    <div class="modal-header">
+      <div class="modal-title">📞 Связь с пассажиром</div>
+      <div class="modal-head-actions">
+        <button class="mini-btn" id="paxCallToggleBtn" onclick="togglePassengerCall()">📞 Позвонить</button>
+        <button class="icon-btn" onclick="closePassengerModal()" title="Закрыть">✕</button>
+      </div>
+    </div>
+    <div class="filters-bar" id="paxTargetInfo">Нет активного заказа</div>
+    <div class="pax-quick-grid">
+      <button onclick="sendPassengerMessage('Я на месте, жду вас')">📍 Я на месте</button>
+      <button onclick="sendPassengerMessage('Буду через 3 минуты')">⏱ Буду через 3 мин</button>
+      <button onclick="sendPassengerMessage('Подъехал, выходите пожалуйста')">🚪 Выходите</button>
+      <button onclick="sendPassengerMessage('Подскажите, где вас забрать?')">❓ Где вы?</button>
+    </div>
+    <div class="pax-input-row">
+      <input id="paxMsgInput" type="text" placeholder="Написать пассажиру..." onkeydown="if(event.key==='Enter') sendCustomPassengerMessage()">
+      <button onclick="sendCustomPassengerMessage()">Отправить</button>
+    </div>
+    <div class="pax-history" id="paxHistory">
+      <div class="empty">Сообщений и звонков пока нет</div>
+    </div>
+  </div>
 </div>
 
 <!-- Отдельное окно управления взятыми заказами -->
@@ -110,6 +144,8 @@
   let isPaused = false;
   let dbInitialized = false;
   let lastActiveMyCount = 0;
+  let passengerTargetOrderId = null;
+  let currentActiveCall = null;
 
   function esc(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -142,6 +178,64 @@
 
   function closeMyOrdersModal() {
     document.getElementById('myOrdersModal').style.display = 'none';
+  }
+
+  function openPassengerModal(orderId) {
+    passengerTargetOrderId = orderId ?? null;
+    document.getElementById('passengerModal').style.display = 'flex';
+    const inp = document.getElementById('paxMsgInput');
+    if (inp) setTimeout(() => inp.focus(), 50);
+  }
+
+  function closePassengerModal() {
+    document.getElementById('passengerModal').style.display = 'none';
+  }
+
+  async function callPassenger(orderId) {
+    const oid = orderId ?? passengerTargetOrderId;
+    await fetch('/api/passenger/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(oid != null ? { order_id: oid } : {})
+    });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function hangupPassenger() {
+    await fetch('/api/passenger/hangup', { method: 'POST' });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function togglePassengerCall() {
+    if (currentActiveCall) {
+      await hangupPassenger();
+    } else {
+      await callPassenger(passengerTargetOrderId);
+    }
+  }
+
+  async function sendPassengerMessage(text, orderId) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const oid = orderId ?? passengerTargetOrderId;
+    const body = oid != null ? { text: clean, order_id: oid } : { text: clean };
+    await fetch('/api/passenger/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    lastStateHash = '';
+    pollState();
+  }
+
+  async function sendCustomPassengerMessage() {
+    const inp = document.getElementById('paxMsgInput');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    await sendPassengerMessage(text);
   }
 
   function openStandaloneMyOrders() {
@@ -309,6 +403,8 @@
           ${o.status === 'queued' ? `<button onclick="myOrderAction(${o.order_id}, 'activate')">▶ В работу</button>` : ''}
           <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${Math.max(50, o.price - 50)}})">-50 ₽</button>
           <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${o.price + 50}})">+50 ₽</button>
+          <button onclick="callPassenger(${o.order_id})">📞 Позвонить</button>
+          <button onclick="openPassengerModal(${o.order_id})">💬 Написать</button>
           <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отменить</button>
         </div>` : '';
       return `
@@ -339,6 +435,8 @@
         rem: data.ride_remaining_s,
         sum: data.shift_summary,
         my: data.my_orders,
+        call: data.active_call,
+        pmsg: data.passenger_messages,
         cards: data.feed_cards,
         notifs: data.smart_notifs,
         log: data.event_log,
@@ -383,6 +481,7 @@
       if (data.state.min_trip_km) f.push(`путь ≥ ${data.state.min_trip_km} км`);
       if (data.state.max_trip_km) f.push(`путь ≤ ${data.state.max_trip_km} км`);
       if (data.state.target_zone) f.push(`домой: з.${data.state.target_zone}`);
+      if (data.state.exclude_outside_city) f.push('без области');
       if (data.state.excluded_zones.length) f.push(`кроме зон: ${data.state.excluded_zones.join(', ')}`);
       if (data.state.shift_goal) {
         const pct = Math.min(100, Math.round((data.state.earnings * 100) / data.state.shift_goal));
@@ -391,6 +490,49 @@
       if (data.state.expenses) f.push(`расходы ${data.state.expenses} ₽`);
       if (data.state.quiet) f.push('тихий режим');
       document.getElementById('filtersBar').textContent = f.length ? f.join(' • ') : 'Фильтры: не заданы';
+
+      currentActiveCall = data.active_call || null;
+      const callBanner = document.getElementById('callBanner');
+      const paxCallBtn = document.getElementById('paxCallToggleBtn');
+      if (currentActiveCall) {
+        callBanner.style.display = 'flex';
+        document.getElementById('callBannerText').textContent =
+          `📞 Звонок пассажиру • заказ #${currentActiveCall.order_id} (з.${currentActiveCall.from_zone} → ${currentActiveCall.to_zone})`;
+        paxCallBtn.textContent = '📵 Сбросить';
+      } else {
+        callBanner.style.display = 'none';
+        paxCallBtn.textContent = '📞 Позвонить';
+      }
+
+      const paxBtn = document.getElementById('paxContactBtn');
+      paxBtn.style.display = activeMy > 0 ? '' : 'none';
+
+      const activeOrd = (data.my_orders || []).find(o =>
+        (passengerTargetOrderId != null && o.order_id === passengerTargetOrderId && (o.status === 'in_progress' || o.status === 'queued'))
+      ) || (data.my_orders || []).find(o => o.status === 'in_progress') || (data.my_orders || []).find(o => o.status === 'queued');
+      const paxInfo = document.getElementById('paxTargetInfo');
+      if (activeOrd) {
+        paxInfo.textContent = `Заказ #${activeOrd.order_id} • ${activeOrd.price} ₽ • Зоны ${activeOrd.from_zone} → ${activeOrd.to_zone}`;
+      } else {
+        paxInfo.textContent = 'Нет активного заказа для связи';
+      }
+
+      const pMsgs = (data.passenger_messages || []).slice().reverse();
+      const paxHist = document.getElementById('paxHistory');
+      if (pMsgs.length === 0) {
+        paxHist.innerHTML = '<div class="empty">Сообщений и звонков пока нет</div>';
+      } else {
+        paxHist.innerHTML = pMsgs.map(m => {
+          const icon = m.kind === 'call' ? '📞' : (m.kind === 'call_end' ? '📵' : '💬');
+          const statusTxt = m.kind === 'message' ? '✓ Отправлено' : (m.kind === 'call' ? 'Вызов' : 'Завершён');
+          return `
+            <div class="pax-msg-item kind-${esc(m.kind)}">
+              <div class="pax-msg-meta">${icon} ${esc((m.ts || '').slice(11))} • Заказ #${esc(m.order_id)} • ${statusTxt}</div>
+              <div>${esc(m.text)}</div>
+            </div>
+          `;
+        }).join('');
+      }
 
       const resumeBtn = document.getElementById('resumeBtn');
       if (data.state.quiet) {

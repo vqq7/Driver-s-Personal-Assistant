@@ -73,6 +73,8 @@ class VoiceCommandHandler:
             "SET_MAX_TRIP_KM": self._handle_set_max_trip_km,
             "SET_TARGET_ZONE": self._handle_set_target_zone,
             "RESET_TARGET_ZONE": self._handle_reset_target_zone,
+            "EXCLUDE_OUTSIDE_CITY": self._handle_exclude_outside_city,
+            "ALLOW_OUTSIDE_CITY": self._handle_allow_outside_city,
             "EXCLUDE_ZONE": self._handle_exclude_zone,
             "UNEXCLUDE_ZONE": self._handle_unexclude_zone,
             "RESET_PRICE_FILTER": self._handle_reset_price_filter,
@@ -101,6 +103,14 @@ class VoiceCommandHandler:
             "QUERY_EARNINGS": self._handle_query_earnings,
             "QUERY_DEMAND": self._handle_query_demand,
             "QUERY_STATS": self._handle_query_stats,
+            "CALL_PASSENGER": self._handle_call_passenger,
+            "END_CALL": self._handle_end_call,
+            "MSG_PASSENGER_ARRIVED": self._handle_msg_arrived,
+            "MSG_PASSENGER_WAIT": self._handle_msg_wait,
+            "MSG_PASSENGER_WHERE": self._handle_msg_where,
+            "MSG_PASSENGER_ETA": self._handle_msg_eta,
+            "MSG_PASSENGER_TEXT": self._handle_msg_text,
+            "OPEN_PASSENGER_CHAT": self._handle_open_passenger_chat,
             "HELP": self._handle_help,
             "WAKE_WORD_OFF": lambda cmd, ts: self._reply(ts, "Слушаю без имени", desc="Активация по имени выключена"),
             "WAKE_WORD_ON": lambda cmd, ts: self._reply(ts, "Откликаюсь на имя Драйви", desc="Активация по имени включена"),
@@ -286,6 +296,8 @@ class VoiceCommandHandler:
         target["status"] = "completed"
         target["_eta_end_ts"] = None
         oid = int(target["order_id"])
+        if self.ctx.active_call and int(self.ctx.active_call.get("order_id", -1)) == oid:
+            self.ctx.active_call = None
 
         remaining = self._get_active_my_orders()
         if was_in_prog and remaining:
@@ -332,6 +344,8 @@ class VoiceCommandHandler:
         target["status"] = "cancelled"
         target["_eta_end_ts"] = None
         oid = int(target["order_id"])
+        if self.ctx.active_call and int(self.ctx.active_call.get("order_id", -1)) == oid:
+            self.ctx.active_call = None
         price = int(target.get("price", 0))
         dur_s = float(target.get("trip_duration_s", 0.0) or 0.0)
 
@@ -420,6 +434,7 @@ class VoiceCommandHandler:
             o["status"] = "completed"
             o["_eta_end_ts"] = None
         self.ctx.ride_end_sim_ts = None
+        self.ctx.active_call = None
         self.engine.set_quiet(False)
         msg = "Все заказы завершены, на линии"
         self._reply(ts_str, msg, desc=f"Завершено заказов: {len(active_list)}", force_audio=True)
@@ -986,6 +1001,10 @@ class VoiceCommandHandler:
             parts.append("зоны скрыты")
         if val.get("unexclude_zones"):
             parts.append("зоны возвращены")
+        if val.get("exclude_outside_city") is True:
+            parts.append("без области")
+        elif val.get("exclude_outside_city") is False:
+            parts.append("с областью")
         reply = "Фильтр: " + ", ".join(parts[:3]) if parts else "Фильтры обновлены"
         self._reply(sim_ts, reply, desc=f"Составной фильтр={val}")
 
@@ -1012,6 +1031,12 @@ class VoiceCommandHandler:
 
     def _handle_reset_target_zone(self, cmd: DriverCommand, sim_ts: str) -> None:
         self._reply(sim_ts, "Направление сброшено", desc="target_zone=None")
+
+    def _handle_exclude_outside_city(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, "Заказы в область скрыты", desc="exclude_outside_city=True")
+
+    def _handle_allow_outside_city(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self._reply(sim_ts, "Заказы в область возвращены", desc="exclude_outside_city=False")
 
     def _handle_exclude_zone(self, cmd: DriverCommand, sim_ts: str) -> None:
         self._reply(
@@ -1060,6 +1085,8 @@ class VoiceCommandHandler:
             parts.append(f"путь до {st.max_trip_km:g} км")
         if st.target_zone:
             parts.append(f"в зону {st.target_zone}")
+        if st.exclude_outside_city:
+            parts.append("без области")
         if st.excluded_zones:
             parts.append(f"скрыто зон {len(st.excluded_zones)}")
         if parts:
@@ -1157,11 +1184,14 @@ class VoiceCommandHandler:
         self._reply(sim_ts, f"Заработано {state.earnings} рублей, поездок {state.rides_count}", desc="Запрос заработка")
 
     def _handle_query_demand(self, cmd: DriverCommand, sim_ts: str) -> None:
+        cur_z = _norm_zone(self.engine.state.current_zone)
         best_zone, dist_km = self.engine.recommend_best_zone(
-            self.engine.state.current_zone,
+            cur_z,
             current_ts=self.ctx.current_sim_ts,
         )
-        if best_zone and dist_km is not None:
+        if best_zone and cur_z and str(best_zone) == cur_z:
+            reply = f"В вашей зоне {best_zone} высокий спрос"
+        elif best_zone and dist_km is not None and dist_km > 0:
             dist_str = format_pickup_for_tts(dist_km * 1000.0)
             reply = f"Зона {best_zone}, {dist_str}, спрос высокий"
         elif best_zone:
@@ -1178,5 +1208,155 @@ class VoiceCommandHandler:
             desc="Статистика смены",
         )
 
+    def _resolve_passenger_order(self, order_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        active_list = self._get_active_my_orders()
+        if not active_list:
+            return None
+        if order_id is not None:
+            return next((o for o in active_list if int(o["order_id"]) == int(order_id)), None)
+        return next((o for o in active_list if o.get("status") == "in_progress"), active_list[0])
+
+    @staticmethod
+    def _format_minutes_ru(minutes: int) -> str:
+        m = int(minutes)
+        if m % 10 == 1 and m % 100 != 11:
+            return f"{m} минуту"
+        if m % 10 in (2, 3, 4) and m % 100 not in (12, 13, 14):
+            return f"{m} минуты"
+        return f"{m} минут"
+
+    def call_passenger(self, order_id: Optional[int] = None, sim_ts: Optional[str] = None) -> Tuple[bool, str]:
+        """Инициирует звонок пассажиру по активному заказу."""
+        ts_str = sim_ts or self.ctx.sim_ts_str()
+        target = self._resolve_passenger_order(order_id=order_id)
+        if target is None:
+            msg = "Нет активного заказа для звонка"
+            self._reply(ts_str, msg, desc="Звонок пассажиру")
+            return False, msg
+
+        oid = int(target["order_id"])
+        self.ctx.active_call = {
+            "order_id": oid,
+            "from_zone": target.get("from_zone", ""),
+            "to_zone": target.get("to_zone", ""),
+            "started_ts": ts_str,
+            "status": "active",
+        }
+        self.ctx.passenger_messages.append({
+            "ts": ts_str,
+            "order_id": oid,
+            "kind": "call",
+            "sender": "driver",
+            "text": f"Исходящий звонок пассажиру (заказ #{oid})",
+            "status": "active",
+        })
+        if len(self.ctx.passenger_messages) > 60:
+            self.ctx.passenger_messages.pop(0)
+
+        msg = "Звоню пассажиру"
+        self._reply(ts_str, msg, order_id=oid, desc=f"Звонок пассажиру по #{oid}")
+        return True, msg
+
+    def end_passenger_call(self, sim_ts: Optional[str] = None) -> Tuple[bool, str]:
+        """Завершает текущий звонок с пассажиром."""
+        ts_str = sim_ts or self.ctx.sim_ts_str()
+        if not self.ctx.active_call:
+            msg = "Активного звонка нет"
+            self._reply(ts_str, msg, desc="Завершение звонка")
+            return False, msg
+
+        oid = int(self.ctx.active_call["order_id"])
+        self.ctx.active_call = None
+        self.ctx.passenger_messages.append({
+            "ts": ts_str,
+            "order_id": oid,
+            "kind": "call_end",
+            "sender": "driver",
+            "text": f"Звонок завершён (заказ #{oid})",
+            "status": "ended",
+        })
+        if len(self.ctx.passenger_messages) > 60:
+            self.ctx.passenger_messages.pop(0)
+
+        msg = "Звонок завершён"
+        self._reply(ts_str, msg, order_id=oid, desc=f"Звонок завершён по #{oid}")
+        return True, msg
+
+    def message_passenger(
+        self,
+        text: str,
+        order_id: Optional[int] = None,
+        sim_ts: Optional[str] = None,
+        short_label: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Отправляет текстовое сообщение пассажиру по активному заказу."""
+        ts_str = sim_ts or self.ctx.sim_ts_str()
+        clean_body = " ".join(str(text or "").split()).strip()
+        if not clean_body:
+            return False, "Пустое сообщение"
+
+        target = self._resolve_passenger_order(order_id=order_id)
+        if target is None:
+            msg = "Нет активного заказа для сообщения"
+            self._reply(ts_str, msg, desc="Сообщение пассажиру")
+            return False, msg
+
+        oid = int(target["order_id"])
+        self.ctx.passenger_messages.append({
+            "ts": ts_str,
+            "order_id": oid,
+            "kind": "message",
+            "sender": "driver",
+            "text": clean_body,
+            "status": "sent",
+        })
+        if len(self.ctx.passenger_messages) > 60:
+            self.ctx.passenger_messages.pop(0)
+
+        if short_label:
+            reply = f"Отправил: {short_label}"
+        elif len(clean_body.split()) <= 5:
+            reply = f"Отправил: {clean_body}"
+        else:
+            reply = "Сообщение отправлено пассажиру"
+
+        self._reply(ts_str, reply, order_id=oid, desc=f"Пассажиру #{oid}: '{clean_body}'")
+        return True, reply
+
+    def _handle_call_passenger(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.call_passenger(sim_ts=sim_ts)
+
+    def _handle_end_call(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.end_passenger_call(sim_ts=sim_ts)
+
+    def _handle_msg_arrived(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.message_passenger("Я на месте, жду вас", sim_ts=sim_ts, short_label="я на месте")
+
+    def _handle_msg_wait(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.message_passenger("Подъехал, выходите пожалуйста", sim_ts=sim_ts, short_label="выходите")
+
+    def _handle_msg_where(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.message_passenger("Подскажите, где вас забрать?", sim_ts=sim_ts, short_label="где вы")
+
+    def _handle_msg_eta(self, cmd: DriverCommand, sim_ts: str) -> None:
+        mins = int(cmd.value)
+        eta_str = self._format_minutes_ru(mins)
+        self.message_passenger(f"Буду через {eta_str}", sim_ts=sim_ts, short_label=f"буду через {eta_str}")
+
+    def _handle_msg_text(self, cmd: DriverCommand, sim_ts: str) -> None:
+        self.message_passenger(str(cmd.value or ""), sim_ts=sim_ts)
+
+    def _handle_open_passenger_chat(self, cmd: DriverCommand, sim_ts: str) -> None:
+        target = self._resolve_passenger_order()
+        if target is None:
+            self._reply(sim_ts, "Нет активного заказа для связи", desc="Чат с пассажиром")
+            return
+        self._reply(
+            sim_ts,
+            "Диктуйте сообщение или скажите позвони",
+            order_id=int(target["order_id"]),
+            desc="Чат с пассажиром",
+        )
+
     def _handle_help(self, cmd: DriverCommand, sim_ts: str) -> None:
-        self._reply(sim_ts, "Выбор заказа, ставки, фильтры, цель, расходы, сравнение", desc="Справка по командам")
+        self._reply(sim_ts, "Выбор заказа, ставки, фильтры, цель, связь с пассажиром", desc="Справка по командам")
