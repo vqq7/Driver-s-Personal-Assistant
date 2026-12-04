@@ -294,7 +294,7 @@ class VoiceCommandHandler:
                     return active_oid, s_num, f"выбранный №{s_num} (#{active_oid}, {c.get('price')} ₽)"
 
         last_oid = self.ctx.last_announced_order_id
-        if last_oid is not None and last_oid in self.orders_map:
+        if last_oid is not None and last_oid in self.orders_map and last_oid not in self.engine.state.closed_orders:
             for c in cards:
                 if int(c["order_id"]) == last_oid:
                     s_num = int(c.get("slot", 1))
@@ -314,6 +314,9 @@ class VoiceCommandHandler:
         )
 
     def _close_order(self, oid: int) -> None:
+        if self.ctx.last_announced_order_id == oid:
+            self.ctx.last_announced_order_id = None
+            self.ctx.last_announced_card = None
         self.engine.state.closed_orders.add(oid)
         self.engine.state.announced_orders.add(oid)
         self.ctx.active_smart_notifs.pop(oid, None)

@@ -12,7 +12,7 @@ from models import DriverCommand, OrderDecision, ShiftContext, ValidationRules
 from services.csv_logger import ShiftCsvLogger
 from services.session_store import ShiftSessionStore
 from services.tts import FastLocalTTS
-from stt.listener import ContinuousVoiceAssistant
+#from stt.listener import ContinuousVoiceAssistant
 
 
 class DriveeAssistantApp:
@@ -37,6 +37,10 @@ class DriveeAssistantApp:
         driver_id: Optional[int] = None,
         allow_sim_controls: bool = False,
         init_stt: bool = True,
+        tts_override: Optional[Any] = None,
+        shared_store: Optional[ShiftSessionStore] = None,
+        shared_zd_df: Optional[pd.DataFrame] = None,
+        shared_dist_df: Optional[pd.DataFrame] = None,
     ):
         self.data_dir = data_dir
         self.log_path = log_path
@@ -54,16 +58,24 @@ class DriveeAssistantApp:
         self._restart_event = threading.Event()
         self._playback_thread: Optional[threading.Thread] = None
 
-        self.tts = FastLocalTTS(rate=215)
+        self.tts = tts_override if tts_override is not None else FastLocalTTS(rate=215)
         self.logger = ShiftCsvLogger(log_path=log_path, excel_bom=excel_bom)
-        self.session_store: Optional[ShiftSessionStore] = None
+        self.session_store: Optional[ShiftSessionStore] = shared_store
+        self.zd_df = shared_zd_df
+        self.dist_df = shared_dist_df
         self.current_session_meta: Optional[Dict[str, Any]] = None
 
-        self._load_shift_data(data_dir, shift_id=shift_id, driver_id=driver_id)
+        self._load_shift_data(
+            data_dir,
+            shift_id=shift_id,
+            driver_id=driver_id,
+            reuse_store=(shared_store is not None),
+        )
 
-        rules = self._build_validation_rules()
-        self.stt: Optional[ContinuousVoiceAssistant] = None
+        rules = self._validation_rules
+        self.stt = None
         if init_stt:
+            from stt.listener import ContinuousVoiceAssistant
             self.stt = ContinuousVoiceAssistant(
                 model_name="v2_ctc",
                 use_wake_word=use_wake_word,
@@ -147,7 +159,6 @@ class DriveeAssistantApp:
         reuse_store: bool = False,
     ) -> None:
         self.data_dir = data_dir
-
         if not reuse_store or self.session_store is None or os.path.abspath(self.session_store.data_dir) != os.path.abspath(data_dir):
             self.session_store = ShiftSessionStore(data_dir)
             zd_file = self._resolve_aux_csv(data_dir, "zone_demand.csv", self.demand_path)
@@ -179,6 +190,7 @@ class DriveeAssistantApp:
             logger=self.logger,
             sim_control=(self._handle_sim_voice_control if self.allow_sim_controls else None),
         )
+        self._validation_rules = self._build_validation_rules()
 
     def _ensure_playback_thread(self) -> None:
         if self._playback_thread is None or not self._playback_thread.is_alive():
@@ -322,27 +334,42 @@ class DriveeAssistantApp:
         with self._lock:
             self.cmd_handler.handle(cmd)
 
-    def execute_text_command(self, text: str) -> None:
+    def execute_text_command(self, text: str) -> bool:
         if self.stt is not None:
             cmd = self.stt.process_text_command(text)
         else:
+            import re
             from datetime import datetime
+            from stt.matcher import FuzzyMatcher
             from stt.normalizer import RussianNumberNormalizer
             from stt.parser import FuzzyCommandParser
+            from stt.templates import FILLER_PREFIXES, WAKE_CANDIDATES
+
             norm_text = RussianNumberNormalizer.normalize(text)
             if not norm_text:
-                return
+                return False
+            words = re.findall(r"\d+\.\d+|\w+", norm_text.lower())
+            idx = 0
+            while idx < len(words) and words[idx] in FILLER_PREFIXES:
+                idx += 1
+            if idx < len(words):
+                best_wake = max(FuzzyMatcher.similarity_percent(words[idx], w) for w in WAKE_CANDIDATES)
+                if best_wake >= 75.0:
+                    idx += 1
+            clean_text = " ".join(words[idx:]).strip() or norm_text
             cmd = FuzzyCommandParser.parse(
-                clean_text=norm_text,
+                clean_text=clean_text,
                 raw_text=text.strip(),
                 driver_end_ts=datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
                 stt_latency_ms=0.0,
                 min_similarity=75.0,
-                rules=self._build_validation_rules(),
+                rules=getattr(self, "_validation_rules", None) or self._build_validation_rules(),
                 allow_sim_controls=self.allow_sim_controls,
             )
         if cmd is not None:
             self._on_voice_command(cmd)
+            return cmd.intent != "UNKNOWN"
+        return False
 
     def get_ui_state(self) -> Dict[str, Any]:
         with self._lock:
@@ -703,29 +730,39 @@ class DriveeAssistantApp:
 
     def _run_shift_playback(self) -> None:
         while not self.stop_event.is_set():
-            self._restart_event.clear()
+            with self._lock:
+                self._restart_event.clear()
+                feed_records = self.feed_df.to_dict(orient="records")
+                notif_records = self.notif_df.to_dict(orient="records")
+
             events: List[Tuple[pd.Timestamp, int, str, dict]] = []
-            for row in self.feed_df.to_dict(orient="records"):
+            for row in feed_records:
                 if pd.notna(row.get("ts")):
                     events.append((pd.Timestamp(row["ts"]), 0, "feed", row))
-            for row in self.notif_df.to_dict(orient="records"):
+            for row in notif_records:
                 if pd.notna(row.get("sent_ts")):
                     events.append((pd.Timestamp(row["sent_ts"]), 1, "smartnotif", row))
 
             events.sort(key=lambda x: (x[0], x[1]))
             if not events:
                 print("[Симулятор] Нет событий в выбранной смене.")
-                return
+                while not self.stop_event.is_set() and not self._restart_event.is_set():
+                    self._restart_event.wait(timeout=0.2)
+                continue
 
             first_ts = events[0][0]
             last_ts = events[-1][0]
             with self._lock:
+                if self.stop_event.is_set() or self._restart_event.is_set():
+                    continue
                 self.ctx.shift_start_ts = first_ts
                 self.ctx.shift_end_ts = last_ts
                 self.ctx.set_clock_anchor(first_ts, speed=self.playback_speed, paused=self.paused)
+                sid_val = self.ctx.selected_shift_id
+                did_val = self.ctx.selected_driver_id
 
-            sid_label = f"Смена #{self.ctx.selected_shift_id}" if self.ctx.selected_shift_id is not None else "Смена"
-            did_label = f" (водитель #{self.ctx.selected_driver_id})" if self.ctx.selected_driver_id is not None else ""
+            sid_label = f"Смена #{sid_val}" if sid_val is not None else "Смена"
+            did_label = f" (водитель #{did_val})" if did_val is not None else ""
             mode_label = "1:1 ДЕМО" if not self.allow_sim_controls else f"отладка {self.playback_speed:g}x"
             print(f"[Симулятор] {sid_label}{did_label} [{mode_label}]: событий {len(events)}. Старт: {first_ts}")
 
@@ -756,10 +793,14 @@ class DriveeAssistantApp:
                 prev_ts = event_ts
 
                 with self._lock:
+                    if self.stop_event.is_set() or self._restart_event.is_set():
+                        break
                     self._process_single_event(event_ts, ev_type, payload)
 
-            if not self._restart_event.is_set():
+            if not self.stop_event.is_set() and not self._restart_event.is_set():
                 with self._lock:
+                    if self.stop_event.is_set() or self._restart_event.is_set():
+                        continue
                     self.ctx.shift_finished = True
                     self.ctx.current_sim_ts = last_ts
                     summary_data = self.cmd_handler.build_shift_summary()
@@ -770,7 +811,9 @@ class DriveeAssistantApp:
                     )
                     self._speak_info_hint(summary, desc="Итог смены", force_audio=True)
                 print(f"\n[Симулятор] {summary}. Все события записаны в {self.log_path}.")
-                break
+                # Ждём возможного перезапуска смены вместо завершения потока
+                while not self.stop_event.is_set() and not self._restart_event.is_set():
+                    self._restart_event.wait(timeout=0.2)
 
     def run(self, silence_threshold: float = 0.015) -> None:
         if self.web_port and self.web_port > 0:
