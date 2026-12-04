@@ -203,7 +203,7 @@ class ContinuousVoiceAssistant:
         self,
         on_command: Callable[[DriverCommand], None],
         silence_threshold: float = 0.015,
-        silence_duration_s: float = 0.35,
+        silence_duration_s: float = 0.5,
         max_phrase_s: float = 6.5,
         min_speech_s: float = 0.20,
     ) -> None:
