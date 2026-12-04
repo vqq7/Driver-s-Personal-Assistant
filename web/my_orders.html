@@ -35,6 +35,21 @@
 </div>
 
 <script>
+  function getSessionId() {
+    let sid = localStorage.getItem('drivee_client_sid');
+    if (!sid || sid.length < 8) {
+      sid = 'u_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('drivee_client_sid', sid);
+    }
+    return sid;
+  }
+  const SESSION_ID = getSessionId();
+
+  function apiFetch(url, options = {}) {
+    const headers = Object.assign({ 'X-Session-Id': SESSION_ID }, options.headers || {});
+    return fetch(url, Object.assign({}, options, { headers }));
+  }
+
   if ((localStorage.getItem('drivee_theme') || 'dark') === 'light') {
     document.body.classList.add('light');
   }
@@ -51,7 +66,7 @@
   }
 
   async function myOrderAction(orderId, action, payload) {
-    await fetch(`/api/my-orders/${orderId}/${action}`, {
+    await apiFetch(`/api/my-orders/${orderId}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {})
@@ -60,12 +75,12 @@
   }
 
   async function completeAll() {
-    await fetch('/api/my-orders/complete-all', { method: 'POST' });
+    await apiFetch('/api/my-orders/complete-all', { method: 'POST' });
     poll();
   }
 
   async function callPassenger(orderId) {
-    await fetch('/api/passenger/call', {
+    await apiFetch('/api/passenger/call', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(orderId != null ? { order_id: orderId } : {})
@@ -74,7 +89,7 @@
   }
 
   async function hangupPassenger() {
-    await fetch('/api/passenger/hangup', { method: 'POST' });
+    await apiFetch('/api/passenger/hangup', { method: 'POST' });
     poll();
   }
 
@@ -83,7 +98,7 @@
     const text = (preset ?? inp.value).trim();
     if (!text) return;
     if (preset == null) inp.value = '';
-    await fetch('/api/passenger/message', {
+    await apiFetch('/api/passenger/message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(orderId != null ? { text, order_id: orderId } : { text })
@@ -93,7 +108,7 @@
 
   async function poll() {
     try {
-      const res = await fetch('/api/state');
+      const res = await apiFetch('/api/state');
       const data = await res.json();
       document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
       document.getElementById('statusBar').textContent =
@@ -157,7 +172,7 @@
     }
   }
 
-  setInterval(poll, 250);
+  setInterval(poll, 800);
   poll();
 </script>
 </body>

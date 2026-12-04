@@ -243,6 +243,14 @@ class FuzzyCommandParser:
             ),
             "slot_first",
         ),
+        (
+            re.compile(
+                r"^(?:поставь|ставь|поставить|предложи|ставка|кинь|заряди)\s+"
+                r"(?:на|в|по|за)\s+(?:заказ\s+|номер\s+)?(\d{1,2})(?:\s+заказ\w*)?\s+"
+                r"(?:цену\s+|ставку\s+)?(\d{2,5})\s*(?:рубл\w*|руб\b|р\b)?$"
+            ),
+            "slot_first",
+        ),
     ]
 
     COMPARE_SLOTS_RE = re.compile(
@@ -411,6 +419,22 @@ class FuzzyCommandParser:
             )
             return CommandValidator.validate(cmd, rules)
 
+        if num_val is not None and not unit and (
+            phrase_template == "{num}"
+            or (phrase_template == "до {num}" and num_val > rules.max_pickup_km)
+        ):
+            return DriverCommand(
+                intent="UNKNOWN",
+                value=None,
+                confidence=0.0,
+                matched_template="",
+                raw_text=raw_text,
+                clean_text=clean_text,
+                driver_end_ts=driver_end_ts,
+                stt_latency_ms=stt_latency_ms,
+                is_valid=True,
+            )
+
         best_intent = "UNKNOWN"
         best_score = 0.0
         best_template = ""
@@ -444,7 +468,13 @@ class FuzzyCommandParser:
                     continue
                 if has_hourly_hint and intent == "SET_MIN_PRICE":
                     continue
-                if has_zone_word and intent in ("SET_MIN_PRICE", "SET_MIN_HOURLY", "BID", "BID_DELTA", "BID_DECREASE"):
+                if has_zone_word and (intent in ("SET_MIN_PRICE", "SET_MIN_HOURLY", "BID", "BID_DELTA", "BID_DECREASE") or intent in cls.DIST_INTENTS):
+                    continue
+                if phrase_template == "{num}" and not cls._is_rub_unit(unit) and intent == "BID":
+                    continue
+                if intent == "SET_MAX_DIST" and not cls._is_dist_unit(unit) and num_val > rules.max_pickup_km:
+                    continue
+                if phrase_template.startswith("до ") and intent in ("BID", "SET_MIN_PRICE", "SET_MIN_HOURLY", "SET_MIN_TRIP_KM", "SET_MIN_TRIP_MIN"):
                     continue
                 if has_price_word and (intent in cls.ZONE_INTENTS or intent in cls.SLOT_INTENTS or intent in cls.DIST_INTENTS):
                     continue

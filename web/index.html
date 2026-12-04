@@ -2,11 +2,22 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Drivee AI — Помощник водителя</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+<!-- Стартовый экран для разблокировки звука на телефонах и приветствия -->
+<div class="start-overlay" id="startOverlay">
+  <div class="start-card">
+    <div class="start-logo">drivee <span>AI</span></div>
+    <div class="start-title">Здравствуйте!</div>
+    <p class="start-desc">ИИ-помощник водителя готов к смене. Нажмите, чтобы включить озвучку и открыть ленту заказов.</p>
+    <button class="start-btn" type="button" onclick="startDemo(true)">🔊 Начать смену со звуком</button>
+    <button class="start-btn-secondary" type="button" onclick="startDemo(false)">Продолжить без звука</button>
+  </div>
+</div>
 
 <div class="app-shell">
   <!-- Верхняя панель -->
@@ -15,60 +26,77 @@
     <div class="stats">
       <span id="simTime">--:--</span>
       <span class="earnings" id="earnings">0 ₽</span>
-      <button class="pill-btn" id="myOrdersBtn" onclick="openMyOrdersModal()" title="Управление взятыми заказами">🧾 0</button>
-      <button class="icon-btn" id="dbToggleBtn" onclick="toggleDbPanel()" title="Выбор сессии из БД">📂</button>
+      <button class="pill-btn" id="myOrdersBtn" onclick="openMyOrdersModal()" title="Мои заказы">🧾 0</button>
+      <button class="icon-btn has-orders" id="soundBtn" onclick="toggleSound()" title="Озвучка помощника">🔊</button>
+      <button class="icon-btn" id="restartBtn" onclick="restartSession()" title="Начать смену заново">↻</button>
+      <button class="icon-btn" id="dbToggleBtn" onclick="toggleDbPanel()" title="Выбор смены">📂</button>
       <button class="icon-btn" id="pauseBtn" onclick="togglePause()" title="Пауза / Продолжить">⏸</button>
-      <a class="icon-btn" href="/api/log.csv" download="log.csv" title="Скачать log.csv">⬇</a>
       <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Сменить тему">☀️</button>
     </div>
   </div>
 
-  <!-- Панель выбора базы данных и сессии водителя -->
+  <!-- Панель выбора смены -->
   <div class="db-panel" id="dbPanel" style="display:none;">
-    <div class="db-row">
-      <input id="dbDirInput" type="text" placeholder="Папка БД с CSV (напр. real_shift_15m)">
-      <button onclick="loadDbFolder()">Открыть БД</button>
+    <div class="db-row" id="dbFolderRow">
+      <input id="dbDirInput" type="text" placeholder="Папка БД с CSV">
+      <button onclick="loadDbFolder()">Открыть</button>
     </div>
     <div class="db-row">
-      <input id="sessionSearch" type="text" placeholder="Поиск: shift_id, driver_id или зона" oninput="loadSessions()">
-      <select id="speedSelect" onchange="changeSpeed()" title="Скорость проигрывания">
+      <input id="sessionSearch" type="text" placeholder="Поиск: shift_id, driver_id, зона" oninput="loadSessions()">
+      <select id="speedSelect" onchange="changeSpeed()" title="Скорость">
         <option value="0.5">0.5x</option>
         <option value="1" selected>1x</option>
         <option value="2">2x</option>
         <option value="5">5x</option>
-        <option value="10">10x</option>
       </select>
     </div>
     <div class="db-row">
       <select id="sessionSelect"></select>
-      <button onclick="startSelectedSession()">▶ Тест</button>
-      <button onclick="restartSession()" title="Перезапустить сессию с начала">↻</button>
+      <button onclick="startSelectedSession()">▶ Старт</button>
+      <a class="mini-btn" id="downloadLogLink" href="/api/log.csv" download="log.csv" title="Скачать мой log.csv">⬇ CSV</a>
     </div>
     <div class="db-meta" id="dbMeta">Сессии загружаются...</div>
   </div>
 
-  <!-- Голосовой индикатор и статус -->
+  <!-- Голосовой индикатор, микрофон и переключатель Push-to-Talk -->
   <div class="ai-section">
-    <div class="ai-decor0" id="voiceBall"></div>
-    <div class="ai-caption" id="lastSpeech">Слушаю команды водителя...</div>
+    <button
+      class="ai-decor0 mic-ball"
+      id="voiceBall"
+      type="button"
+      onpointerdown="onMicPointerDown(event)"
+      onpointerup="onMicPointerUp(event)"
+      onpointercancel="onMicPointerCancel()"
+      oncontextmenu="return false;"
+      title="Удерживайте или нажмите для команды"
+    >
+      <span id="micIcon">🎤</span>
+    </button>
+    <div class="ai-right">
+      <div class="ai-caption" id="lastSpeech">Здравствуйте! Нажмите на микрофон и скажите команду</div>
+      <div class="mic-mode-switch" role="group" aria-label="Режим микрофона">
+        <button type="button" id="modePttBtn" class="active" onclick="setMicMode('ptt')">👆 По кнопке</button>
+        <button type="button" id="modeAutoBtn" onclick="setMicMode('continuous')">🎙 Всегда вкл</button>
+      </div>
+    </div>
   </div>
 
-  <!-- Активные фильтры и текущая сессия -->
-  <div class="filters-bar" id="filtersBar">Фильтры: по умолчанию</div>
+  <!-- Активные фильтры -->
+  <div class="filters-bar" id="filtersBar">Фильтры: не заданы</div>
 
-  <!-- Баннер активного звонка пассажиру -->
+  <!-- Баннер активного звонка -->
   <div class="call-banner" id="callBanner" style="display:none;">
     <span id="callBannerText">📞 Звонок пассажиру...</span>
     <button onclick="hangupPassenger()">📵 Сбросить</button>
   </div>
 
-  <!-- Баннер при нескольких активных заказах -->
+  <!-- Баннер нескольких заказов -->
   <div class="multi-banner" id="multiBanner" style="display:none;" onclick="openMyOrdersModal()">
     <span id="multiBannerText">📋 Активных заказов: 0</span>
     <span>Управлять →</span>
   </div>
 
-  <!-- Карточка итогов смены -->
+  <!-- Итоги смены -->
   <div class="summary-box" id="summaryBox" style="display:none;"></div>
 
   <!-- Смарт-уведомления -->
@@ -76,24 +104,39 @@
 
   <!-- Живая лента заказов -->
   <div class="orders-box" id="ordersBox">
-    <h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ИЛИ НАЗОВИТЕ № ДЛЯ ВЫБОРА)</h2>
+    <h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ДЛЯ ВЫБОРА)</h2>
     <div class="empty">Ожидание заказов...</div>
   </div>
 
-  <!-- Быстрые кнопки управления -->
+  <!-- Быстрые действия -->
   <div class="quick-actions">
-    <button onclick="sendCmd('прими')">✓ Принять</button>
-    <button onclick="sendCmd('дальше')">✕ Пропустить</button>
+    <button class="btn-accent" onclick="sendCmd('прими')">✓ Принять</button>
+    <button onclick="sendCmd('дальше')">✕ Дальше</button>
     <button onclick="sendCmd('рекомендованную')">₽ Ставка</button>
     <button id="paxContactBtn" style="display:none;" onclick="openPassengerModal()">📞 Пассажир</button>
     <button id="resumeBtn" style="display:none;" onclick="sendCmd('пассажир вышел')">🔊 На линию</button>
+  </div>
+
+  <!-- Быстрые голосовые команды-чипы для жюри -->
+  <div class="cmd-chips">
+    <button onclick="sendCmd('от 500')">От 500 ₽</button>
+    <button onclick="sendCmd('подача до 2 км')">Подача ≤ 2 км</button>
+    <button onclick="sendCmd('сравни 1 и 2')">Сравни 1 и 2</button>
+    <button onclick="sendCmd('сбрось фильтры')">Сброс фильтров</button>
+    <button onclick="sendCmd('итоги смены')">Итог смены</button>
+  </div>
+
+  <!-- Поле ручного ввода голосовой команды -->
+  <div class="cmd-input-row">
+    <input id="cmdInput" type="text" placeholder="Команда: «от 600», «поставь 700», «домой зона 5»..." onkeydown="if(event.key==='Enter') sendTypedCmd()">
+    <button onclick="sendTypedCmd()">➤</button>
   </div>
 
   <!-- Мини-чат диалога -->
   <div class="chat-box" id="chatBox"></div>
 </div>
 
-<!-- Окно связи с пассажиром (звонок и сообщения) -->
+<!-- Модальное окно связи с пассажиром -->
 <div class="modal-backdrop" id="passengerModal" style="display:none;" onclick="if(event.target===this) closePassengerModal()">
   <div class="modal-window">
     <div class="modal-header">
@@ -106,7 +149,7 @@
     <div class="filters-bar" id="paxTargetInfo">Нет активного заказа</div>
     <div class="pax-quick-grid">
       <button onclick="sendPassengerMessage('Я на месте, жду вас')">📍 Я на месте</button>
-      <button onclick="sendPassengerMessage('Буду через 3 минуты')">⏱ Буду через 3 мин</button>
+      <button onclick="sendPassengerMessage('Буду через 3 минуты')">⏱ Через 3 мин</button>
       <button onclick="sendPassengerMessage('Подъехал, выходите пожалуйста')">🚪 Выходите</button>
       <button onclick="sendPassengerMessage('Подскажите, где вас забрать?')">❓ Где вы?</button>
     </div>
@@ -120,13 +163,12 @@
   </div>
 </div>
 
-<!-- Отдельное окно управления взятыми заказами -->
+<!-- Модальное окно «Мои заказы» -->
 <div class="modal-backdrop" id="myOrdersModal" style="display:none;" onclick="if(event.target===this) closeMyOrdersModal()">
   <div class="modal-window">
     <div class="modal-header">
       <div class="modal-title">🧾 Мои заказы (<span id="modalActiveCount">0</span>)</div>
       <div class="modal-head-actions">
-        <button class="mini-btn" onclick="openStandaloneMyOrders()" title="Открыть в отдельном окне браузера">↗ В окне</button>
         <button class="mini-btn" onclick="completeAllMyOrders()" title="Завершить все активные">✓ Все</button>
         <button class="icon-btn" onclick="closeMyOrdersModal()" title="Закрыть">✕</button>
       </div>
@@ -138,24 +180,423 @@
 </div>
 
 <script>
+  const GREETING_TEXT = 'Здравствуйте! Я ваш ИИ-помощник Drivee. Слушаю команды и ищу выгодные заказы.';
+
+  function getSessionId() {
+    let sid = localStorage.getItem('drivee_client_sid');
+    if (!sid || sid.length < 8) {
+      sid = 'u_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('drivee_client_sid', sid);
+    }
+    return sid;
+  }
+  const SESSION_ID = getSessionId();
+
+  function apiFetch(url, options = {}) {
+    const headers = Object.assign(
+      { 'X-Session-Id': SESSION_ID },
+      options.headers || {}
+    );
+    return fetch(url, Object.assign({}, options, { headers }));
+  }
+
+  document.getElementById('downloadLogLink').href = '/api/log.csv?sid=' + encodeURIComponent(SESSION_ID);
+
   const ball = document.getElementById('voiceBall');
+  const micIcon = document.getElementById('micIcon');
   const themeBtn = document.getElementById('themeBtn');
+  const soundBtn = document.getElementById('soundBtn');
+
   let lastStateHash = '';
   let isPaused = false;
   let dbInitialized = false;
   let lastActiveMyCount = 0;
   let passengerTargetOrderId = null;
   let currentActiveCall = null;
+  let isPolling = false;
+  let pollQueued = false;
+  let lastLogKey = '';
+
+  // === Звук и синтез речи (включён автоматически) ===
+  let soundEnabled = true;
+  let audioUnlocked = false;
+  let isAssistantSpeaking = false;
+  let speechGen = 0;
+  let speakWatchdog = null;
+  let lastSpokenSeq = null;
+  let pollTimer = null;
+
+  function updateSoundBtnUI() {
+    soundBtn.textContent = soundEnabled ? '🔊' : '🔇';
+    soundBtn.classList.toggle('has-orders', soundEnabled);
+  }
+  updateSoundBtnUI();
+
+  function speakText(text, interrupt = true) {
+    if (!soundEnabled || !('speechSynthesis' in window) || !text) return;
+    const myGen = ++speechGen;
+    try {
+      if (interrupt) {
+        window.speechSynthesis.cancel();
+      }
+      // На время речи помощника ставим микрофон на паузу, чтобы не ловить эхо
+      if (micMode === 'continuous') {
+        stopRecognition(true);
+      }
+
+      isAssistantSpeaking = true;
+      clearTimeout(speakWatchdog);
+
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ru-RU';
+      u.rate = 1.12;
+
+      const finishSpeak = () => {
+        // Игнорируем колбэки от старых отменённых фраз
+        if (myGen !== speechGen) return;
+        clearTimeout(speakWatchdog);
+        isAssistantSpeaking = false;
+        // Безусловно возвращаем постоянный микрофон после окончания речи
+        if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+          scheduleContinuousRestart(300);
+        }
+      };
+
+      u.onend = finishSpeak;
+      u.onerror = finishSpeak;
+      speakWatchdog = setTimeout(finishSpeak, Math.max(2500, text.length * 110));
+
+      window.speechSynthesis.speak(u);
+    } catch (e) {
+      if (myGen === speechGen) {
+        isAssistantSpeaking = false;
+        if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+          scheduleContinuousRestart(400);
+        }
+      }
+    }
+  }
+
+  function startDemo(withSound) {
+    soundEnabled = !!withSound;
+    audioUnlocked = true;
+    updateSoundBtnUI();
+    const ov = document.getElementById('startOverlay');
+    if (ov) ov.style.display = 'none';
+
+    document.getElementById('lastSpeech').textContent = GREETING_TEXT;
+    if (soundEnabled) {
+      speakText(GREETING_TEXT, true);
+    }
+    if (micMode === 'continuous' && SpeechRec) {
+      continuousActive = true;
+      updateMicModeUI();
+      ensureContinuousMic();
+    }
+    if (!pollTimer) {
+      pollTimer = setInterval(pollState, 600);
+    }
+    pollState();
+  }
+
+  function toggleSound() {
+    soundEnabled = !soundEnabled;
+    audioUnlocked = true;
+    updateSoundBtnUI();
+    if (soundEnabled) {
+      speakText('Звук включён', true);
+    } else if ('speechSynthesis' in window) {
+      speechGen++;
+      window.speechSynthesis.cancel();
+      isAssistantSpeaking = false;
+      if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+        scheduleContinuousRestart(250);
+      }
+    }
+  }
+
+  function handleSpeechEvents(events, currentSeq) {
+    if (lastSpokenSeq === null) {
+      lastSpokenSeq = typeof currentSeq === 'number'
+        ? currentSeq
+        : (Array.isArray(events) && events.length ? events[events.length - 1].seq : 0);
+      return;
+    }
+    if (!Array.isArray(events) || events.length === 0) return;
+    const fresh = events.filter(e => e.seq > lastSpokenSeq);
+    if (fresh.length === 0) return;
+    lastSpokenSeq = fresh[fresh.length - 1].seq;
+    if (!soundEnabled || !audioUnlocked) return;
+
+    const latest = fresh[fresh.length - 1];
+    speakText(latest.text, !!latest.interrupt);
+  }
+
+  // === Микрофон: Push-to-Talk и устойчивый режим «Всегда вкл» ===
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  let recGen = 0;
+  let isListening = false;
+  let isStarting = false;
+  let micMode = localStorage.getItem('drivee_mic_mode') || 'ptt'; // 'ptt' | 'continuous'
+  let continuousActive = false;
+  let fatalMicError = false;
+  let lastMicError = null;
+  let pressStartTs = 0;
+  let restartTimer = null;
+  let startWatchdog = null;
+
+  function updateMicModeUI() {
+    document.getElementById('modePttBtn').classList.toggle('active', micMode === 'ptt');
+    document.getElementById('modeAutoBtn').classList.toggle('active', micMode === 'continuous');
+    ball.classList.toggle('continuous-mode', micMode === 'continuous' && continuousActive);
+  }
+
+  function setListeningUI(active, caption) {
+    isListening = active;
+    ball.classList.toggle('listening', active);
+    if (active) {
+      micIcon.textContent = '🔴';
+    } else if (micMode === 'continuous' && continuousActive) {
+      micIcon.textContent = '🎙';
+    } else {
+      micIcon.textContent = '🎤';
+    }
+    if (caption) {
+      document.getElementById('lastSpeech').textContent = caption;
+    }
+    updateMicModeUI();
+  }
+
+  function scheduleContinuousRestart(delayMs = 350) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+    if (micMode !== 'continuous' || !continuousActive || fatalMicError) return;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      ensureContinuousMic();
+    }, delayMs);
+  }
+
+  function ensureContinuousMic() {
+    if (micMode !== 'continuous' || !continuousActive || fatalMicError) return;
+    if (isAssistantSpeaking) {
+      // Если помощник ещё говорит — ждём и проверим снова, не умирая
+      scheduleContinuousRestart(350);
+      return;
+    }
+    if (isListening || isStarting) return;
+    startRecognition();
+  }
+
+  function setMicMode(mode) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+    micMode = mode === 'continuous' ? 'continuous' : 'ptt';
+    localStorage.setItem('drivee_mic_mode', micMode);
+    fatalMicError = false;
+
+    if (micMode === 'continuous') {
+      continuousActive = true;
+      updateMicModeUI();
+      if (!SpeechRec) {
+        continuousActive = false;
+        setListeningUI(false, 'Микрофон не поддерживается этим браузером — используйте кнопки ниже');
+        return;
+      }
+      ensureContinuousMic();
+    } else {
+      continuousActive = false;
+      stopRecognition(false);
+      setListeningUI(false, 'Режим «По кнопке»: удерживайте или нажмите круг и говорите');
+    }
+  }
+
+  function startRecognition() {
+    if (!SpeechRec) {
+      document.getElementById('lastSpeech').textContent = 'Браузер не поддерживает микрофон — используйте кнопки или ввод текста';
+      document.getElementById('cmdInput').focus();
+      return;
+    }
+    if (isListening || isStarting || isAssistantSpeaking) return;
+
+    const myGen = ++recGen;
+    isStarting = true;
+    lastMicError = null;
+
+    clearTimeout(startWatchdog);
+    // Страховка: если браузер не прислал onstart за 3 сек — сбрасываем и пробуем снова
+    startWatchdog = setTimeout(() => {
+      if (myGen === recGen && isStarting && !isListening) {
+        isStarting = false;
+        if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+          scheduleContinuousRestart(500);
+        }
+      }
+    }, 3000);
+
+    try {
+      const rec = new SpeechRec();
+      recognition = rec;
+      rec.lang = 'ru-RU';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.continuous = false;
+
+      rec.onstart = () => {
+        if (myGen !== recGen) return;
+        clearTimeout(startWatchdog);
+        isStarting = false;
+        const hint = micMode === 'continuous'
+          ? '🎙 Слушаю постоянно — говорите команду...'
+          : '🔴 Слушаю... говорите команду';
+        setListeningUI(true, hint);
+      };
+
+      rec.onresult = (event) => {
+        if (myGen !== recGen) return;
+        const res = event.results[event.results.length - 1];
+        const transcript = (res && res[0]) ? res[0].transcript.trim() : '';
+        if (transcript && !isAssistantSpeaking) {
+          document.getElementById('lastSpeech').textContent = `Вы сказали: «${transcript}»`;
+          sendCmd(transcript);
+        }
+      };
+
+      rec.onerror = (e) => {
+        if (myGen !== recGen) return;
+        clearTimeout(startWatchdog);
+        isStarting = false;
+        lastMicError = e.error;
+
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          fatalMicError = true;
+          continuousActive = false;
+          setListeningUI(false, 'Нет доступа к микрофону — разрешите доступ или используйте чипы ниже');
+          return;
+        }
+        if (micMode === 'ptt' && e.error !== 'aborted') {
+          setListeningUI(false, 'Не расслышал — нажмите на круг и повторите');
+        }
+      };
+
+      rec.onend = () => {
+        if (myGen !== recGen) return;
+        clearTimeout(startWatchdog);
+        isStarting = false;
+        isListening = false;
+        setListeningUI(false);
+
+        if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+          const delay = lastMicError === 'no-speech' ? 1000 : 350;
+          scheduleContinuousRestart(delay);
+        }
+      };
+
+      rec.start();
+    } catch (e) {
+      clearTimeout(startWatchdog);
+      isStarting = false;
+      isListening = false;
+      setListeningUI(false);
+      // Если устройство ещё освобождалось (InvalidStateError) — мягкий повтор вместо зависания
+      if (micMode === 'continuous' && continuousActive && !fatalMicError) {
+        scheduleContinuousRestart(700);
+      }
+    }
+  }
+
+  function finishRecognition() {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+    clearTimeout(startWatchdog);
+    isStarting = false;
+    if (recognition) {
+      try { recognition.stop(); } catch (_) {}
+    }
+  }
+
+  function stopRecognition(keepContinuous = false) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+    clearTimeout(startWatchdog);
+    recGen++;
+    isStarting = false;
+
+    const oldRec = recognition;
+    recognition = null;
+    if (oldRec) {
+      try { oldRec.abort(); } catch (_) {
+        try { oldRec.stop(); } catch (_) {}
+      }
+    }
+    if (!keepContinuous) {
+      continuousActive = false;
+    }
+    setListeningUI(false);
+  }
+
+  // Фоновый сторож: если мобильный браузер «забыл» перезапустить постоянный микрофон — поднимаем его сами
+  setInterval(() => {
+    if (
+      micMode === 'continuous' &&
+      continuousActive &&
+      !fatalMicError &&
+      !isListening &&
+      !isStarting &&
+      !isAssistantSpeaking &&
+      !restartTimer
+    ) {
+      ensureContinuousMic();
+    }
+  }, 2000);
+
+  function onMicPointerDown(event) {
+    event.preventDefault();
+    pressStartTs = Date.now();
+
+    if (micMode === 'continuous') {
+      continuousActive = !continuousActive;
+      fatalMicError = false;
+      if (continuousActive) {
+        ensureContinuousMic();
+      } else {
+        stopRecognition(false);
+        setListeningUI(false, 'Постоянный микрофон на паузе (нажмите, чтобы включить)');
+      }
+      return;
+    }
+
+    // Режим Push-to-Talk
+    if (isListening || isStarting) {
+      finishRecognition();
+      return;
+    }
+    if (isAssistantSpeaking && 'speechSynthesis' in window) {
+      speechGen++;
+      window.speechSynthesis.cancel();
+      isAssistantSpeaking = false;
+    }
+    startRecognition();
+  }
+
+  function onMicPointerUp(event) {
+    if (micMode !== 'ptt') return;
+    if (Date.now() - pressStartTs > 380 && (isListening || isStarting)) {
+      finishRecognition();
+    }
+  }
+
+  function onMicPointerCancel() {
+    if (micMode === 'ptt' && (isListening || isStarting)) {
+      stopRecognition(false);
+    }
+  }
+
+  updateMicModeUI();
 
   function esc(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
-
-  function formatCountdown(sec) {
-    const s = Math.max(0, Math.floor(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${String(r).padStart(2, '0')}`;
   }
 
   function applyTheme(theme) {
@@ -169,31 +610,20 @@
     localStorage.setItem('drivee_theme', next);
     applyTheme(next);
   }
-
   applyTheme(localStorage.getItem('drivee_theme') || 'dark');
 
-  function openMyOrdersModal() {
-    document.getElementById('myOrdersModal').style.display = 'flex';
-  }
-
-  function closeMyOrdersModal() {
-    document.getElementById('myOrdersModal').style.display = 'none';
-  }
+  function openMyOrdersModal() { document.getElementById('myOrdersModal').style.display = 'flex'; }
+  function closeMyOrdersModal() { document.getElementById('myOrdersModal').style.display = 'none'; }
 
   function openPassengerModal(orderId) {
     passengerTargetOrderId = orderId ?? null;
     document.getElementById('passengerModal').style.display = 'flex';
-    const inp = document.getElementById('paxMsgInput');
-    if (inp) setTimeout(() => inp.focus(), 50);
   }
-
-  function closePassengerModal() {
-    document.getElementById('passengerModal').style.display = 'none';
-  }
+  function closePassengerModal() { document.getElementById('passengerModal').style.display = 'none'; }
 
   async function callPassenger(orderId) {
     const oid = orderId ?? passengerTargetOrderId;
-    await fetch('/api/passenger/call', {
+    await apiFetch('/api/passenger/call', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(oid != null ? { order_id: oid } : {})
@@ -203,17 +633,14 @@
   }
 
   async function hangupPassenger() {
-    await fetch('/api/passenger/hangup', { method: 'POST' });
+    await apiFetch('/api/passenger/hangup', { method: 'POST' });
     lastStateHash = '';
     pollState();
   }
 
   async function togglePassengerCall() {
-    if (currentActiveCall) {
-      await hangupPassenger();
-    } else {
-      await callPassenger(passengerTargetOrderId);
-    }
+    if (currentActiveCall) await hangupPassenger();
+    else await callPassenger(passengerTargetOrderId);
   }
 
   async function sendPassengerMessage(text, orderId) {
@@ -221,7 +648,7 @@
     if (!clean) return;
     const oid = orderId ?? passengerTargetOrderId;
     const body = oid != null ? { text: clean, order_id: oid } : { text: clean };
-    await fetch('/api/passenger/message', {
+    await apiFetch('/api/passenger/message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -238,21 +665,15 @@
     await sendPassengerMessage(text);
   }
 
-  function openStandaloneMyOrders() {
-    window.open('/my-orders', 'DriveeMyOrders', 'width=460,height=700,resizable=yes,scrollbars=yes');
-  }
-
   function toggleDbPanel() {
     const panel = document.getElementById('dbPanel');
     const isHidden = panel.style.display === 'none';
     panel.style.display = isHidden ? 'flex' : 'none';
-    if (isHidden) {
-      loadSessions();
-    }
+    if (isHidden) loadSessions();
   }
 
   async function selectOrder(orderId) {
-    await fetch('/api/order/select', {
+    await apiFetch('/api/order/select', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_id: orderId })
@@ -262,7 +683,7 @@
   }
 
   async function myOrderAction(orderId, action, payload) {
-    await fetch(`/api/my-orders/${orderId}/${action}`, {
+    await apiFetch(`/api/my-orders/${orderId}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {})
@@ -272,7 +693,7 @@
   }
 
   async function completeAllMyOrders() {
-    await fetch('/api/my-orders/complete-all', { method: 'POST' });
+    await apiFetch('/api/my-orders/complete-all', { method: 'POST' });
     lastStateHash = '';
     pollState();
   }
@@ -280,7 +701,7 @@
   async function loadSessions() {
     try {
       const q = document.getElementById('sessionSearch').value.trim();
-      const res = await fetch('/api/sessions?limit=150&q=' + encodeURIComponent(q));
+      const res = await apiFetch('/api/sessions?limit=100&q=' + encodeURIComponent(q));
       const data = await res.json();
 
       const dirInput = document.getElementById('dbDirInput');
@@ -303,9 +724,8 @@
           return `<option value="${esc(s.shift_id)}" ${isCur ? 'selected' : ''}>Смена #${esc(s.shift_id)} • ${drvPart}${zonePart} (${timePart}, ${evPart})</option>`;
         }).join('');
       }
-
       document.getElementById('dbMeta').textContent =
-        `БД: ${data.data_dir} • Найдено сессий: ${data.total} • Активна: #${data.selected_shift_id ?? '—'}`;
+        `Сессий: ${data.total} • Активна: #${data.selected_shift_id ?? '—'}`;
       document.getElementById('speedSelect').value = String(data.playback_speed || 1);
     } catch (e) {
       console.error(e);
@@ -315,14 +735,14 @@
   async function loadDbFolder() {
     const folder = document.getElementById('dbDirInput').value.trim();
     if (!folder) return;
-    const res = await fetch('/api/load', {
+    const res = await apiFetch('/api/load', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data_dir: folder })
     });
     const data = await res.json();
     if (!data.ok) {
-      document.getElementById('dbMeta').textContent = 'Не найден orders.csv в папке: ' + folder;
+      document.getElementById('dbMeta').textContent = 'Недоступно: ' + (data.error || folder);
       return;
     }
     lastStateHash = '';
@@ -333,24 +753,29 @@
   async function startSelectedSession() {
     const sid = document.getElementById('sessionSelect').value;
     if (!sid) return;
-    await fetch('/api/session/select', {
+    await apiFetch('/api/session/select', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ shift_id: parseInt(sid, 10) })
     });
     lastStateHash = '';
+    lastLogKey = '';
     await loadSessions();
     pollState();
   }
 
   async function restartSession() {
-    await fetch('/api/session/restart', { method: 'POST' });
+    await apiFetch('/api/session/restart', { method: 'POST' });
     lastStateHash = '';
+    lastLogKey = '';
+    if (soundEnabled && audioUnlocked) {
+      speakText(GREETING_TEXT, true);
+    }
     pollState();
   }
 
   async function togglePause() {
-    const res = await fetch('/api/pause', {
+    const res = await apiFetch('/api/pause', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paused: !isPaused })
@@ -362,7 +787,7 @@
 
   async function changeSpeed() {
     const speed = parseFloat(document.getElementById('speedSelect').value);
-    await fetch('/api/speed', {
+    await apiFetch('/api/speed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ speed })
@@ -370,11 +795,32 @@
   }
 
   async function sendCmd(text) {
-    await fetch('/api/command', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text })
-    });
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    try {
+      const res = await apiFetch('/api/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data && data.recognized === false) {
+        document.getElementById('lastSpeech').textContent =
+          `Не понял «${clean}» — попробуйте «прими», «дальше» или «от 500»`;
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    lastStateHash = '';
+    pollState();
+  }
+
+  function sendTypedCmd() {
+    const inp = document.getElementById('cmdInput');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    sendCmd(text);
   }
 
   function renderMyOrders(list) {
@@ -396,22 +842,21 @@
     container.innerHTML = sorted.map(o => {
       const [stLabel, stCls] = statusMap[o.status] || [o.status, ''];
       const isLive = o.status === 'in_progress' || o.status === 'queued';
-      const eta = o.remaining_s != null ? ` • ⏱ ${formatCountdown(o.remaining_s)}` : '';
       const actions = isLive ? `
         <div class="my-order-actions">
           <button class="act-primary" onclick="myOrderAction(${o.order_id}, 'complete')">✓ Завершить</button>
           ${o.status === 'queued' ? `<button onclick="myOrderAction(${o.order_id}, 'activate')">▶ В работу</button>` : ''}
           <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${Math.max(50, o.price - 50)}})">-50 ₽</button>
           <button onclick="myOrderAction(${o.order_id}, 'bid', {bid: ${o.price + 50}})">+50 ₽</button>
-          <button onclick="callPassenger(${o.order_id})">📞 Позвонить</button>
-          <button onclick="openPassengerModal(${o.order_id})">💬 Написать</button>
-          <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отменить</button>
+          <button onclick="callPassenger(${o.order_id})">📞 Звонок</button>
+          <button onclick="openPassengerModal(${o.order_id})">💬 Чат</button>
+          <button class="act-danger" onclick="myOrderAction(${o.order_id}, 'cancel')">✕ Отмена</button>
         </div>` : '';
       return `
         <div class="my-order-card ${stCls}">
           <div class="order-top">
             <span class="order-price">#${esc(o.order_id)} — ${esc(o.price)} ₽</span>
-            <span class="status-pill ${stCls}">${stLabel}${eta}</span>
+            <span class="status-pill ${stCls}">${stLabel}</span>
           </div>
           <div class="order-meta">Зоны: ${esc(o.from_zone)} → ${esc(o.to_zone)} • Подача ${esc(o.pickup_km)} км • Поездка ${esc(o.trip_km)} км</div>
           ${actions}
@@ -421,18 +866,34 @@
   }
 
   async function pollState() {
+    if (isPolling) {
+      pollQueued = true;
+      return;
+    }
+    isPolling = true;
     try {
-      const res = await fetch('/api/state');
+      const res = await apiFetch('/api/state');
+      if (!res.ok) return;
       const data = await res.json();
 
-      ball.style.transform = `scale(${1 + (data.volume || 0)})`;
+      if (!isListening && data.volume) {
+        ball.style.transform = `scale(${1 + data.volume})`;
+      } else if (!isListening) {
+        ball.style.transform = '';
+      }
+
+      handleSpeechEvents(data.speech_events, data.speech_seq);
+
+      if (data.public_demo_mode) {
+        const folderRow = document.getElementById('dbFolderRow');
+        if (folderRow) folderRow.style.display = 'none';
+      }
 
       const stateHash = JSON.stringify({
         ts: data.sim_ts,
         sid: data.selected_shift_id,
         paused: data.paused,
         active: data.active_order_id,
-        rem: data.ride_remaining_s,
         sum: data.shift_summary,
         my: data.my_orders,
         call: data.active_call,
@@ -456,8 +917,8 @@
         speedSel.value = String(data.playback_speed || 1);
       }
       document.getElementById('simTime').textContent =
-        (data.sim_ts ? data.sim_ts.slice(11) : '--:--') + (isPaused ? ' ⏸' : '');
-      document.getElementById('earnings').textContent = `${data.state.earnings} ₽ (${data.state.rides_count})`;
+        (data.sim_ts ? data.sim_ts.slice(11, 16) : '--:--') + (isPaused ? ' ⏸' : '');
+      document.getElementById('earnings').textContent = `${data.state.earnings} ₽`;
 
       const activeMy = data.active_my_orders_count || 0;
       const myBtn = document.getElementById('myOrdersBtn');
@@ -470,36 +931,23 @@
       if (activeMy >= 2) {
         multiBanner.style.display = 'flex';
         document.getElementById('multiBannerText').textContent = `📋 Взято заказов: ${activeMy}`;
-        if (lastActiveMyCount < 2) {
-          openMyOrdersModal();
-        }
       } else {
         multiBanner.style.display = 'none';
       }
       lastActiveMyCount = activeMy;
 
       const f = [];
-      if (data.selected_shift_id != null) {
-        const drv = data.selected_driver_id != null ? `/вод.${data.selected_driver_id}` : '';
-        f.push(`сессия #${data.selected_shift_id}${drv}`);
-      }
       if (data.state.min_price) f.push(`от ${data.state.min_price} ₽`);
       if (data.state.min_hourly) f.push(`от ${data.state.min_hourly} ₽/ч`);
       if (data.state.max_pickup_km && data.state.max_pickup_km < 30) f.push(`подача ≤ ${data.state.max_pickup_km} км`);
       if (data.state.min_trip_km) f.push(`путь ≥ ${data.state.min_trip_km} км`);
       if (data.state.max_trip_km) f.push(`путь ≤ ${data.state.max_trip_km} км`);
-      if (data.state.min_trip_min) f.push(`время ≥ ${data.state.min_trip_min} мин`);
-      if (data.state.max_trip_min) f.push(`время ≤ ${data.state.max_trip_min} мин`);
       if (data.state.target_zone) f.push(`домой: з.${data.state.target_zone}`);
       if (data.state.exclude_outside_city) f.push('без области');
-      if (data.state.excluded_zones.length) f.push(`кроме зон: ${data.state.excluded_zones.join(', ')}`);
-      if (data.state.shift_goal) {
-        const pct = Math.min(100, Math.round((data.state.earnings * 100) / data.state.shift_goal));
-        f.push(`🎯 ${data.state.earnings}/${data.state.shift_goal} ₽ (${pct}%)`);
-      }
-      if (data.state.expenses) f.push(`расходы ${data.state.expenses} ₽`);
+      if (data.state.excluded_zones.length) f.push(`кроме: ${data.state.excluded_zones.join(', ')}`);
+      if (data.state.shift_goal) f.push(`🎯 ${data.state.earnings}/${data.state.shift_goal} ₽`);
       if (data.state.quiet) f.push('тихий режим');
-      document.getElementById('filtersBar').textContent = f.length ? f.join(' • ') : 'Фильтры: не заданы';
+      document.getElementById('filtersBar').textContent = f.length ? `Фильтры: ${f.join(' • ')}` : 'Фильтры: не заданы';
 
       currentActiveCall = data.active_call || null;
       const callBanner = document.getElementById('callBanner');
@@ -507,85 +955,57 @@
       if (currentActiveCall) {
         callBanner.style.display = 'flex';
         document.getElementById('callBannerText').textContent =
-          `📞 Звонок пассажиру • заказ #${currentActiveCall.order_id} (з.${currentActiveCall.from_zone} → ${currentActiveCall.to_zone})`;
+          `📞 Звонок • заказ #${currentActiveCall.order_id} (з.${currentActiveCall.from_zone} → ${currentActiveCall.to_zone})`;
         paxCallBtn.textContent = '📵 Сбросить';
       } else {
         callBanner.style.display = 'none';
         paxCallBtn.textContent = '📞 Позвонить';
       }
 
-      const paxBtn = document.getElementById('paxContactBtn');
-      paxBtn.style.display = activeMy > 0 ? '' : 'none';
+      document.getElementById('paxContactBtn').style.display = activeMy > 0 ? '' : 'none';
 
       const activeOrd = (data.my_orders || []).find(o =>
-        (passengerTargetOrderId != null && o.order_id === passengerTargetOrderId && (o.status === 'in_progress' || o.status === 'queued'))
+        passengerTargetOrderId != null && o.order_id === passengerTargetOrderId && (o.status === 'in_progress' || o.status === 'queued')
       ) || (data.my_orders || []).find(o => o.status === 'in_progress') || (data.my_orders || []).find(o => o.status === 'queued');
-      const paxInfo = document.getElementById('paxTargetInfo');
-      if (activeOrd) {
-        paxInfo.textContent = `Заказ #${activeOrd.order_id} • ${activeOrd.price} ₽ • Зоны ${activeOrd.from_zone} → ${activeOrd.to_zone}`;
-      } else {
-        paxInfo.textContent = 'Нет активного заказа для связи';
-      }
+      document.getElementById('paxTargetInfo').textContent = activeOrd
+        ? `Заказ #${activeOrd.order_id} • ${activeOrd.price} ₽ • Зоны ${activeOrd.from_zone} → ${activeOrd.to_zone}`
+        : 'Нет активного заказа для связи';
 
       const pMsgs = (data.passenger_messages || []).slice().reverse();
       const paxHist = document.getElementById('paxHistory');
-      if (pMsgs.length === 0) {
-        paxHist.innerHTML = '<div class="empty">Сообщений и звонков пока нет</div>';
-      } else {
-        paxHist.innerHTML = pMsgs.map(m => {
-          const icon = m.kind === 'call' ? '📞' : (m.kind === 'call_end' ? '📵' : '💬');
-          const statusTxt = m.kind === 'message' ? '✓ Отправлено' : (m.kind === 'call' ? 'Вызов' : 'Завершён');
-          return `
-            <div class="pax-msg-item kind-${esc(m.kind)}">
-              <div class="pax-msg-meta">${icon} ${esc((m.ts || '').slice(11))} • Заказ #${esc(m.order_id)} • ${statusTxt}</div>
-              <div>${esc(m.text)}</div>
-            </div>
-          `;
-        }).join('');
-      }
+      paxHist.innerHTML = pMsgs.length === 0
+        ? '<div class="empty">Сообщений и звонков пока нет</div>'
+        : pMsgs.map(m => {
+            const icon = m.kind === 'call' ? '📞' : (m.kind === 'call_end' ? '📵' : '💬');
+            return `<div class="pax-msg-item kind-${esc(m.kind)}"><div class="pax-msg-meta">${icon} ${esc((m.ts || '').slice(11))} • #${esc(m.order_id)}</div><div>${esc(m.text)}</div></div>`;
+          }).join('');
 
-      const resumeBtn = document.getElementById('resumeBtn');
-      if (data.state.quiet) {
-        resumeBtn.style.display = '';
-        resumeBtn.textContent = data.ride_remaining_s != null
-          ? `🔊 На линию (${formatCountdown(data.ride_remaining_s)})`
-          : '🔊 На линию';
-      } else {
-        resumeBtn.style.display = 'none';
-      }
+      document.getElementById('resumeBtn').style.display = data.state.quiet ? '' : 'none';
 
       const summaryBox = document.getElementById('summaryBox');
       if (data.shift_summary) {
         const sm = data.shift_summary;
-        const missedPart = sm.best_missed
-          ? ` • Упущен: #${esc(sm.best_missed.order_id)} (${esc(sm.best_missed.price)} ₽, ${esc(sm.best_missed.score_hourly)} ₽/ч)`
-          : '';
         summaryBox.style.display = 'block';
-        const expPart = sm.expenses ? ` • Чистыми: ${esc(sm.net_profit)} ₽ (расх. ${esc(sm.expenses)} ₽)` : '';
         summaryBox.innerHTML =
-          `<b>Итоги смены:</b> ${esc(sm.earnings)} ₽ (${esc(sm.rides_count)} поездок, ~${esc(sm.hourly_rate)} ₽/ч)${expPart}<br>` +
-          `В поездках: ${esc(sm.ride_minutes)} мин • Простой: ${esc(sm.idle_minutes)} мин${missedPart}`;
+          `<b>Итоги смены:</b> ${esc(sm.earnings)} ₽ (${esc(sm.rides_count)} поездок, ~${esc(sm.hourly_rate)} ₽/ч)`;
       } else {
         summaryBox.style.display = 'none';
       }
 
-      const notifsBox = document.getElementById('notifsBox');
-      notifsBox.innerHTML = (data.smart_notifs || []).map(n => {
+      document.getElementById('notifsBox').innerHTML = (data.smart_notifs || []).map(n => {
         const isActive = n.order_id === data.active_order_id;
         return `
           <div class="smart-notif clickable ${isActive ? 'active' : ''}" onclick="selectOrder(${n.order_id})">
             <span class="slot-badge">№${esc(n.slot)}</span>
-            ⚡ Смарт #${esc(n.order_id)}: <b>${esc(n.price)} ₽</b> (${esc(n.pickup_km)} км → з.${esc(n.to_zone)})
-            ${isActive ? ' • 🎯 Выбран' : ''}
-          </div>
-        `;
+            ⚡ #${esc(n.order_id)}: <b>${esc(n.price)} ₽</b> (${esc(n.pickup_km)} км → з.${esc(n.to_zone)})
+          </div>`;
       }).join('');
 
       const ordersBox = document.getElementById('ordersBox');
       if (!data.feed_cards || data.feed_cards.length === 0) {
-        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2><div class="empty">Нет активных заказов в ленте</div>';
+        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ</h2><div class="empty">Ожидание новых заказов...</div>';
       } else {
-        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ИЛИ НАЗОВИТЕ №)</h2>' + data.feed_cards.map(c => {
+        ordersBox.innerHTML = '<h2>ЛЕНТА ЗАКАЗОВ (НАЖМИТЕ ДЛЯ ВЫБОРА)</h2>' + data.feed_cards.map(c => {
           const isActive = c.order_id === data.active_order_id;
           const cls = `order-item clickable ${isActive ? 'active' : ''} ${c.profitable ? 'profitable' : 'unprofitable'}`;
           return `
@@ -598,34 +1018,35 @@
                 <span class="order-score">${esc(c.score_hourly)} ₽/ч</span>
               </div>
               <div class="order-meta">Подача: ${esc(c.pickup_km)} км • Поездка: ${esc(c.trip_km)} км • Зоны: ${esc(c.from_zone)} → ${esc(c.to_zone)}</div>
-              <div class="order-reason">${isActive ? '🎯 Выбран для голоса • ' : ''}${esc(c.reason)}</div>
-            </div>
-          `;
+              <div class="order-reason">${isActive ? '🎯 Выбран • ' : ''}${esc(c.reason)}</div>
+            </div>`;
         }).join('');
       }
 
-      const chatBox = document.getElementById('chatBox');
-      const logs = (data.event_log || []).slice(-6).reverse();
+      const logs = (data.event_log || []).slice(-5).reverse();
       if (logs.length > 0) {
-        document.getElementById('lastSpeech').textContent = logs[0].text;
+        const key = `${logs[0].ts || ''}|${logs[0].speaker || ''}|${logs[0].text || ''}`;
+        if (key !== lastLogKey) {
+          lastLogKey = key;
+          if (!isListening) {
+            document.getElementById('lastSpeech').textContent = logs[0].text;
+          }
+        }
       }
-      chatBox.innerHTML = logs.map(m => {
+      document.getElementById('chatBox').innerHTML = logs.map(m => {
         const lat = m.latency_ms != null ? ` <span class="lat-badge">⚡ ${esc(m.latency_ms)} мс</span>` : '';
-        return `
-          <div class="chat-msg ${esc(m.speaker)}">
-            <b>${m.speaker === 'driver' ? 'Водитель' : 'Drivee AI'}:</b> ${esc(m.text)}${lat}
-          </div>
-        `;
+        return `<div class="chat-msg ${esc(m.speaker)}"><b>${m.speaker === 'driver' ? 'Вы' : 'Drivee AI'}:</b> ${esc(m.text)}${lat}</div>`;
       }).join('');
-
     } catch (e) {
       console.error(e);
+    } finally {
+      isPolling = false;
+      if (pollQueued) {
+        pollQueued = false;
+        pollState();
+      }
     }
   }
-
-  setInterval(pollState, 50);
-  pollState();
 </script>
-
 </body>
 </html>
